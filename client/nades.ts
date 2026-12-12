@@ -1,10 +1,11 @@
-// 投掷物的画面：飞行中的手雷 / 闪光弹 / 烟雾弹（本地用和服务器同一份物理各自模拟轨迹）、
-// 爆炸效果、烟雾团。引爆的时间和位置以服务器发来的消息为准。
+// 投掷物的画面：飞行中的手雷 / 闪光弹 / 烟雾弹 / 燃烧弹（本地用和服务器同一份物理各自模拟轨迹）、
+// 爆炸效果、烟雾团、燃烧弹的火。引爆的时间和位置以服务器发来的消息为准。
 import * as THREE from 'three';
 import { TICK_DT } from '../shared/constants';
-import { NADE, createNade, nadeDone, segmentInSphere, stepNade, type Nade } from '../shared/grenade';
-import type { Vec3 } from '../shared/map';
-import { FLASH, HE, SMOKE, WEAPONS } from '../shared/weapons';
+import { NADE, createNade, fireReaches, nadeDone, segmentInSphere, stepNade, type Nade } from '../shared/grenade';
+import { MAP, rampSurfaceY, type Vec3 } from '../shared/map';
+import { raycastWorld } from '../shared/physics';
+import { FLASH, HE, INCENDIARY, SMOKE, WEAPONS } from '../shared/weapons';
 import type { Sound } from './audio';
 import type { Effects } from './effects';
 import { buildWorldGun } from './guns';
@@ -40,6 +41,63 @@ interface Cloud {
 
 const SMOKE_R = WEAPONS[SMOKE].range;
 const PUFFS = 30;
+const FIRE_R = WEAPONS[INCENDIARY].range;
+/** 一团火里的火苗数 */
+const FLAMES = 70;
+
+interface Flame {
+  sprite: THREE.Sprite;
+  /** 火苗的大小 */
+  w: number;
+  h: number;
+  phase: number;
+  /** 离火焰中心多远（0..1）：火从中心往外蔓延，外圈晚一点烧起来 */
+  rim: number;
+}
+
+interface Blaze {
+  id: number;
+  pos: THREE.Vector3;
+  born: number;
+  until: number;
+  flames: Flame[];
+  mats: THREE.SpriteMaterial[];
+  light: THREE.PointLight;
+  crackleAt: number;
+}
+
+/** 一簇火苗的贴图：底下亮黄发白，往上变橙、变红，顶上收成尖 */
+function makeFlameTexture(): THREE.Texture {
+  const w = 64, h = 128;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    // t：从火苗根部（0）到尖（1）
+    const t = 1 - y / (h - 1);
+    // 火苗的半宽：根部鼓、往上收尖，带一点左右摆
+    const half = (0.46 * Math.pow(1 - t, 0.75) + 0.02) * (0.85 + 0.15 * Math.sin(t * 9));
+    const sway = Math.sin(t * 5.2) * 0.07 * t;
+    for (let x = 0; x < w; x++) {
+      const u = (x + 0.5) / w - 0.5 - sway;
+      const e = Math.max(0, 1 - Math.abs(u) / half);
+      // 中间最亮；越靠边、越往上越红越淡
+      const core = Math.pow(e, 1.4) * (1 - t * 0.55);
+      const a = Math.min(1, Math.pow(e, 0.8) * Math.min(1, t * 9 + 0.25) * (1 - Math.pow(t, 3)));
+      const i = (y * w + x) * 4;
+      img.data[i] = 255;
+      img.data[i + 1] = Math.round(70 + 185 * core);
+      img.data[i + 2] = Math.round(10 + 190 * Math.pow(core, 3));
+      img.data[i + 3] = Math.round(255 * a);
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 /** 柔和的烟团贴图：中间浓、边缘淡，带一点不均匀 */
 function makeSmokeTexture(): THREE.Texture {
@@ -70,8 +128,10 @@ function makeSmokeTexture(): THREE.Texture {
 export class NadesView {
   private flying: Flying[] = [];
   private clouds: Cloud[] = [];
+  private blazes: Blaze[] = [];
   private acc = 0;
   private smokeTex = makeSmokeTexture();
+  private flameTex = makeFlameTexture();
   private tmp = new THREE.Vector3();
 
   constructor(private scene: THREE.Scene, private fx: Effects, private sound: Sound) {}
@@ -113,11 +173,21 @@ export class NadesView {
     if (i >= 0) this.flying.splice(i, 1);
   }
 
-  /** 服务器通知引爆；返回爆炸位置离 cam 的距离（震屏用） */
-  onDetonate(id: number, type: number, p: Vec3, nowMs: number) {
+  /**
+   * 服务器通知引爆。
+   * @param ok 燃烧弹有没有烧起来（落在烟雾里、或者在半空爆开离地太高，就烧不起来）
+   */
+  onDetonate(id: number, type: number, p: Vec3, nowMs: number, ok = true) {
     const f = this.flying.find((x) => x.id === id);
     if (f) this.remove(f);
-    if (type === HE) {
+    if (type === INCENDIARY) {
+      if (ok) {
+        this.sound.fireStart(p);
+        this.addBlaze(id, p, nowMs, nowMs + (NADE.fireTicks / 60) * 1000);
+      } else {
+        this.sound.fireOut(p);
+      }
+    } else if (type === HE) {
       this.fx.explosion(p, 0.32);
       this.sound.heExplosion(p);
     } else if (type === FLASH) {
@@ -178,6 +248,73 @@ export class NadesView {
     }
   }
 
+  // ---------------------------------------------------------------- 火
+
+  private addBlaze(id: number, p: Vec3, born: number, until: number) {
+    if (this.blazes.some((b) => b.id === id)) return;
+    const mats: THREE.SpriteMaterial[] = [];
+    for (let i = 0; i < 4; i++) {
+      mats.push(new THREE.SpriteMaterial({
+        map: this.flameTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+        color: new THREE.Color(1, 0.92 - i * 0.05, 0.8 - i * 0.08), fog: false,
+      }));
+    }
+    const flames: Flame[] = [];
+    // 火苗只长在火烧得到的地面上：不穿墙，不上别的楼层；地面有高低（台阶、斜坡、箱子顶）就跟着走
+    for (let tries = 0; tries < FLAMES * 4 && flames.length < FLAMES; tries++) {
+      const a = Math.random() * Math.PI * 2;
+      const rim = Math.sqrt(Math.random());
+      const x = p[0] + Math.cos(a) * rim * FIRE_R, z = p[2] + Math.sin(a) * rim * FIRE_R;
+      const hit = raycastWorld(MAP.boxes, [x, p[1] + 1.4, z], [0, -1, 0], 2.7);
+      if (!hit) continue;
+      let y = p[1] + 1.4 - hit.t;
+      if (!fireReaches(p, [x, y, z], FIRE_R)) continue;
+      y = rampSurfaceY(x, y, z) ?? y;
+      const sprite = new THREE.Sprite(mats[flames.length % mats.length]);
+      // 以火苗根部为基准点，立在地面上
+      sprite.center.set(0.5, 0.04);
+      sprite.position.set(x, y, z);
+      sprite.renderOrder = 4;
+      this.scene.add(sprite);
+      // 中间的火苗高，边上的矮；宽一些、互相叠着，连成一片火
+      const h = (1.45 - rim * 0.65) * (0.7 + Math.random() * 0.6);
+      flames.push({ sprite, w: h * (0.8 + Math.random() * 0.35), h, phase: Math.random() * 6.28, rim });
+    }
+    const light = new THREE.PointLight(0xff8a2a, 0, 11, 1.6);
+    light.position.set(p[0], p[1] + 0.9, p[2]);
+    this.scene.add(light);
+    this.blazes.push({ id, pos: new THREE.Vector3(p[0], p[1], p[2]), born, until, flames, mats, light, crackleAt: 0 });
+  }
+
+  private removeBlaze(b: Blaze) {
+    for (const f of b.flames) f.sprite.removeFromParent();
+    for (const m of b.mats) m.dispose();
+    b.light.removeFromParent();
+    const i = this.blazes.indexOf(b);
+    if (i >= 0) this.blazes.splice(i, 1);
+  }
+
+  /** 火被烟雾扑灭：很快熄掉 */
+  extinguish(id: number, nowMs: number) {
+    const b = this.blazes.find((x) => x.id === id);
+    if (!b) return;
+    b.until = Math.min(b.until, nowMs + 450);
+    this.sound.fireOut([b.pos.x, b.pos.y, b.pos.z]);
+  }
+
+  /**
+   * 用服务器的火焰列表对一遍（新回合清场、中途加入）。
+   * @param list [id, x, y, z, 熄灭的服务器 tick]
+   */
+  syncFires(list: number[][], toMs: (tick: number) => number) {
+    const ids = new Set(list.map((s) => s[0]));
+    for (const b of [...this.blazes]) if (!ids.has(b.id)) this.removeBlaze(b);
+    for (const [id, x, y, z, until] of list) {
+      const end = toMs(until);
+      this.addBlaze(id, [x, y, z], end - (NADE.fireTicks / 60) * 1000, end);
+    }
+  }
+
   /** 新回合：飞行中的也清掉 */
   clearFlying() {
     for (const f of [...this.flying]) this.remove(f);
@@ -223,6 +360,33 @@ export class NadesView {
         f.obj.rotation.x += f.spin.x * dt;
         f.obj.rotation.y += f.spin.y * dt;
         f.obj.rotation.z += f.spin.z * dt;
+      }
+    }
+
+    for (const b of [...this.blazes]) {
+      if (nowMs >= b.until) {
+        this.removeBlaze(b);
+        continue;
+      }
+      const age = Math.max(0, (nowMs - b.born) / 1000);
+      const left = (b.until - nowMs) / 1000;
+      // 最后不到一秒火势变小
+      const fade = Math.min(1, left / 0.8);
+      const tsec = nowMs / 1000;
+      for (const m of b.mats) m.opacity = 0.7 * Math.min(1, age / 0.25) * (0.35 + 0.65 * fade);
+      for (const f of b.flames) {
+        // 从中心往外蔓延：外圈晚半秒烧起来
+        const grow = Math.max(0, Math.min(1, (age - f.rim * 0.5) / 0.35));
+        const flick = 0.72 + 0.28 * Math.sin(tsec * 11 + f.phase) * Math.sin(tsec * 6.3 + f.phase * 1.7) + 0.12 * Math.sin(tsec * 23 + f.phase * 3);
+        const k = grow * (0.25 + 0.75 * fade);
+        f.sprite.scale.set(f.w * k * (0.9 + 0.1 * Math.sin(tsec * 8 + f.phase)), f.h * k * flick, 1);
+        f.sprite.visible = k > 0.02;
+      }
+      b.light.intensity = (16 + 5 * Math.sin(tsec * 13 + b.id) + 3 * Math.sin(tsec * 29)) * Math.min(1, age / 0.3) * fade;
+      // 近处听得到火噼啪地烧
+      if (nowMs >= b.crackleAt) {
+        b.crackleAt = nowMs + 380 + Math.random() * 220;
+        if (b.pos.distanceTo(cam) < 32) this.sound.fireCrackle([b.pos.x, b.pos.y + 0.4, b.pos.z], 0.5 + 0.5 * fade);
       }
     }
 

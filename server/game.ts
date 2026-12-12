@@ -1,15 +1,16 @@
 // 服务器权威的游戏逻辑：回合流程、经济、爆破（安放 / 拆除 / 爆炸）、输入处理、
-// 命中判定（带延迟补偿）、武器掉落、投掷物（高爆 / 闪光 / 烟雾）、AI 队员。
+// 命中判定（带延迟补偿）、武器掉落、投掷物（高爆 / 闪光 / 烟雾 / 燃烧）、AI 队员，
+// 以及个人数据：伤害报告、助攻、回合 MVP、整场的积分排名。
 import type { WebSocket } from 'ws';
 import {
-  BOMB_DAMAGE, BOMB_RADIUS, BOMB_TICKS, BOMB_WIN_REWARD, BUY_TICKS, DEFUSE_REWARD, FREEZE_TICKS, HALF_ROUNDS,
+  ASSIST_DAMAGE, BOMB_DAMAGE, BOMB_RADIUS, BOMB_TICKS, BOMB_WIN_REWARD, BUY_TICKS, DEFUSE_REWARD, FREEZE_TICKS, HALF_ROUNDS,
   HISTORY_TICKS, LOSS_BASE, LOSS_MAX, LOSS_STEP, MATCH_COUNTDOWN_TICKS, MATCH_OVER_TICKS, MAX_HP, MAX_MONEY,
-  MAX_PLAYERS, PHYS, PLANT_LOSS_BONUS, PLANT_REWARD, ROUND_END_TICKS, ROUND_TICKS, ROUNDS_TO_WIN, SIDE_ATTACK,
-  SIDE_DEFEND, SNAPSHOT_EVERY, SPAWN_PROTECT_TICKS, START_MONEY, TEAM_NAMES, TICK_DT, TICK_MS,
+  MAX_PLAYERS, PHYS, PLANT_LOSS_BONUS, PLANT_REWARD, RANK_TITLES, ROUND_END_TICKS, ROUND_TICKS, ROUNDS_TO_WIN, SCORE,
+  SIDE_ATTACK, SIDE_DEFEND, SNAPSHOT_EVERY, SPAWN_PROTECT_TICKS, START_MONEY, TEAM_NAMES, TICK_DT, TICK_MS,
   WARMUP_RESPAWN_TICKS, WIN_REWARD, type GameMode, type Phase,
 } from '../shared/constants';
 import {
-  NADE, blockedByWorld, createNade, flashDuration, heDamage, nadeDone, stepNade, type Nade,
+  NADE, blockedByWorld, createNade, fireGround, fireReaches, flashDuration, heDamage, nadeDone, stepNade, type Nade,
 } from '../shared/grenade';
 import { MAP, MAP_IDS, getMap, setMap, type SpawnPoint, type Vec3 } from '../shared/map';
 import { raycastPlayer, raycastWorld, sweepAxis, ZONE_BODY, ZONE_HEAD, ZONE_LEGS } from '../shared/physics';
@@ -17,8 +18,8 @@ import {
   aimDir, createPlayerState, eyeHeight, giveWeapon, stepPlayer,
   type InputCmd, type PlayerState, type SimEvent,
 } from '../shared/sim';
-import { BOMB, FLASH, HE, SLOT_BOMB, SLOTS, SMOKE, WEAPONS } from '../shared/weapons';
-import { BotBrain, newBoard, type BotWorld, type TeamBoard } from './bots';
+import { BOMB, FLASH, HE, INCENDIARY, SLOT_BOMB, SLOTS, SMOKE, WEAPONS } from '../shared/weapons';
+import { BotBrain, DIFFICULTY, DIFFICULTY_IDS, botDifficulty, newBoard, setBotDifficulty, type BotWorld, type TeamBoard } from './bots';
 
 interface Client {
   id: number;
@@ -46,7 +47,22 @@ interface Client {
   rtt: number;
   /** 被闪光弹致盲到哪个 tick（AI 在这之前看不见人） */
   blindUntil: number;
+  // ---- 整场比赛的个人数据（开赛时清零） ----
+  assists: number;
+  /** 爆头击杀数 */
+  headshots: number;
+  /** 对敌人造成的伤害总和（只算实际扣掉的血） */
+  dmg: number;
+  mvps: number;
+  plants: number;
+  defuses: number;
+  // ---- 本回合的数据（评 MVP 用） ----
+  rKills: number;
+  rDmg: number;
 }
+
+/** 新玩家的个人数据 */
+const blankStats = () => ({ assists: 0, headshots: 0, dmg: 0, mvps: 0, plants: 0, defuses: 0, rKills: 0, rDmg: 0 });
 
 /** 飞行中的投掷物 */
 interface ServerNade extends Nade {
@@ -61,6 +77,15 @@ interface Smoke {
   id: number;
   x: number; y: number; z: number;
   until: number;
+}
+
+/** 燃烧弹烧起来的一团火：地面上的一个圆 */
+interface Fire {
+  id: number;
+  x: number; y: number; z: number;
+  until: number;
+  owner: number;
+  team: number;
 }
 
 export interface GameOptions {
@@ -84,6 +109,9 @@ export interface RoomInfo {
   map: string;
   maps: { id: string; name: string }[];
   size: [number, number];
+  /** AI 的水平，以及可选的档位（从易到难） */
+  ai: string;
+  ais: { id: string; name: string; desc: string }[];
   /** 房间里的真人数；大于 0 时房间设置已锁定 */
   humans: number;
   mode: GameMode;
@@ -156,7 +184,12 @@ export class Game {
 
   private nades: ServerNade[] = [];
   private smokes: Smoke[] = [];
+  private fires: Fire[] = [];
   private nextNadeId = 1;
+  /** 本回合的伤害账本：攻击者 → 受害者 → { 伤害, 命中次数 }。伤害报告、助攻、MVP 都从这里算 */
+  private dmgLog = new Map<number, Map<number, { d: number; n: number }>>();
+  /** 上一回合的 MVP：[id, 名字, 理由] */
+  private lastMvp: [number, string, string] | null = null;
   /** 两队各用 AI 补到几人（0 表示这队不补 AI） */
   private teamSize: [number, number];
   /** 本回合进攻方 AI 打算去的炸弹点 */
@@ -175,13 +208,15 @@ export class Game {
       map: MAP.id,
       maps: MAP_IDS.map((id) => ({ id, name: getMap(id).name })),
       size: [...this.teamSize],
+      ai: botDifficulty(),
+      ais: DIFFICULTY_IDS.map((id) => ({ id, name: DIFFICULTY[id].name, desc: DIFFICULTY[id].desc })),
       humans: this.teamCounts(true).reduce((a, b) => a + b, 0),
       mode: this.mode,
     };
   }
 
   /**
-   * 房间里还没有真人时，第一个进来的人在启动界面选的地图和两队人数生效；
+   * 房间里还没有真人时，第一个进来的人在启动界面选的地图、两队人数和 AI 水平生效；
    * 已经有人在玩就沿用当前设置。
    */
   private configure(cfg: any) {
@@ -190,8 +225,14 @@ export class Game {
       ? [clampSize(cfg.size[0], this.teamSize[0]), clampSize(cfg.size[1], this.teamSize[1])]
       : this.teamSize;
     const mapId = typeof cfg.map === 'string' && MAP_IDS.includes(cfg.map) ? cfg.map : MAP.id;
-    const changed = mapId !== MAP.id || size[0] !== this.teamSize[0] || size[1] !== this.teamSize[1];
+    const ai = typeof cfg.ai === 'string' && Object.hasOwn(DIFFICULTY, cfg.ai) ? cfg.ai : botDifficulty();
+    const changed = mapId !== MAP.id || size[0] !== this.teamSize[0] || size[1] !== this.teamSize[1] || ai !== botDifficulty();
     this.teamSize = size;
+    if (ai !== botDifficulty()) {
+      // 难度只对之后新加入的 AI 生效：没有真人时 AI 本来就都离场了，万一还有留下的也一起换掉
+      for (const c of this.joinedClients()) if (c.bot) this.clients.delete(c.id);
+      setBotDifficulty(ai);
+    }
     if (mapId !== MAP.id) {
       // 没有真人时 AI 已经全部离场；这里把上一张图留下的东西清干净
       for (const c of this.joinedClients()) if (c.bot) this.clients.delete(c.id);
@@ -206,10 +247,12 @@ export class Game {
       this.drops = [];
       this.nades = [];
       this.smokes = [];
+      this.fires = [];
+      this.dmgLog.clear();
       this.boards = [newBoard(), newBoard()];
       this.history.fill(null);
     }
-    if (changed) console.log(`[*] 房间设置：地图 ${MAP.name} · ${TEAM_NAMES[0]} ${size[0]} 人 / ${TEAM_NAMES[1]} ${size[1]} 人`);
+    if (changed) console.log(`[*] 房间设置：地图 ${MAP.name} · ${TEAM_NAMES[0]} ${size[0]} 人 / ${TEAM_NAMES[1]} ${size[1]} 人 · AI ${DIFFICULTY[ai].name}`);
   }
 
   /** 队伍当前所在的阵营（SIDE_ATTACK / SIDE_DEFEND），也决定出生点和购买区 */
@@ -240,6 +283,7 @@ export class Game {
       id: this.nextId++, ws, bot: null, name: '', team: 0, joined: false, state: null,
       hp: MAX_HP, alive: false, inRound: false, resetEconomy: false, life: 0,
       respawnAt: 0, protectUntil: 0, ack: 0, budget: 10, kills: 0, deaths: 0, rtt: 0, blindUntil: 0,
+      ...blankStats(),
     };
     this.clients.set(c.id, c);
     ws.on('message', (data, isBinary) => {
@@ -412,6 +456,7 @@ export class Game {
       name: free.length ? free[Math.floor(Math.random() * free.length)] : `AI·${this.nextId}`,
       hp: MAX_HP, alive: false, inRound: false, resetEconomy: false, life: 0,
       respawnAt: 0, protectUntil: 0, ack: 0, budget: 10, kills: 0, deaths: 0, rtt: 0, blindUntil: 0,
+      ...blankStats(),
     };
     this.clients.set(c.id, c);
     this.enterTeam(c);
@@ -451,6 +496,7 @@ export class Game {
       bombDrop: drop ? [drop.x, drop.y, drop.z] : null,
       attackSite: this.attackSite,
       smokes: this.smokes.map((s) => ({ x: s.x, y: s.y + 1.2, z: s.z, r: WEAPONS[SMOKE].range * 0.9 })),
+      fires: this.fires.map((f) => ({ x: f.x, y: f.y, z: f.z, r: WEAPONS[INCENDIARY].range, team: f.team, owner: f.owner, until: f.until })),
       players,
     };
   }
@@ -540,6 +586,7 @@ export class Game {
             this.phase = 'over';
             this.phaseEnd = t + MATCH_OVER_TICKS;
             this.sendRound('over');
+            this.announceTop();
           } else {
             if (this.round === HALF_ROUNDS) this.halftime();
             this.startRound();
@@ -564,6 +611,8 @@ export class Game {
     this.bomb = null;
     this.nades = [];
     this.smokes = [];
+    this.fires = [];
+    this.dmgLog.clear();
     for (const c of this.joinedClients()) {
       if (c.state) c.state.inv[SLOT_BOMB] = -1;
       if (!c.alive || !c.inRound) {
@@ -585,6 +634,7 @@ export class Game {
     for (const c of this.joinedClients()) {
       c.kills = 0;
       c.deaths = 0;
+      Object.assign(c, blankStats());
       c.resetEconomy = true;
     }
     this.system(`比赛开始！先赢 ${ROUNDS_TO_WIN} 回合的队伍获胜，${HALF_ROUNDS} 回合后交换${this.mode === 'bomb' ? '攻守' : '场地'}`);
@@ -608,6 +658,10 @@ export class Game {
     this.bomb = null;
     this.nades = [];
     this.smokes = [];
+    this.fires = [];
+    this.dmgLog.clear();
+    this.lastMvp = null;
+    for (const c of this.joinedClients()) c.rKills = c.rDmg = 0;
     this.boards = [newBoard(), newBoard()];
     this.attackSite = Math.floor(Math.random() * MAP.bombSites.length);
     this.phase = 'freeze';
@@ -681,6 +735,9 @@ export class Game {
       }
     }
     c.state = createPlayerState(best, side, MAX_MONEY);
+    // 热身时每条命单独算伤害报告
+    this.dmgLog.delete(c.id);
+    for (const row of this.dmgLog.values()) row.delete(c.id);
     c.hp = MAX_HP;
     c.alive = true;
     c.inRound = true;
@@ -736,11 +793,15 @@ export class Game {
     else this.endRound(alive[0] > alive[1] ? 0 : 1, '时间耗尽，存活人数更多');
   }
 
-  private endRound(winner: number, reason: string, reward = WIN_REWARD) {
+  /** hero / heroWhy：靠炸弹赢下回合时，安放（或拆除）炸弹的人直接是 MVP */
+  private endRound(winner: number, reason: string, reward = WIN_REWARD, hero: Client | null = null, heroWhy = '') {
     this.phase = 'end';
     this.phaseEnd = this.tick + ROUND_END_TICKS;
     this.lastWinner = winner;
     this.lastReason = reason;
+    this.pickMvp(winner, hero, heroWhy);
+    // 还活着的人这时候也能看到自己这一回合的伤害报告
+    for (const c of this.joinedClients()) if (c.alive && c.inRound) this.sendReport(c);
     if (winner >= 0) {
       const loser = 1 - winner;
       this.score[winner]++;
@@ -762,6 +823,50 @@ export class Game {
     this.rosterDirty = true;
   }
 
+  /** 回合 MVP：靠炸弹赢的是安放 / 拆除的人，否则是获胜方里击杀最多的（一样多看伤害） */
+  private pickMvp(winner: number, hero: Client | null, heroWhy: string) {
+    this.lastMvp = null;
+    if (winner < 0) return;
+    let mvp = hero && hero.joined && this.clients.has(hero.id) && hero.team === winner ? hero : null;
+    let why = heroWhy;
+    if (!mvp) {
+      for (const c of this.joinedClients()) {
+        if (c.team !== winner) continue;
+        if (!mvp || c.rKills > mvp.rKills || (c.rKills === mvp.rKills && c.rDmg > mvp.rDmg)) mvp = c;
+      }
+      // 这一回合谁都没打中人（比如时间耗尽）：不评
+      if (mvp && mvp.rKills === 0 && mvp.rDmg === 0) mvp = null;
+      if (mvp) why = mvp.rKills > 0 ? `本回合 ${mvp.rKills} 次击杀` : `本回合造成 ${mvp.rDmg} 点伤害`;
+    }
+    if (!mvp) return;
+    mvp.mvps++;
+    this.lastMvp = [mvp.id, mvp.name, why];
+  }
+
+  /** 个人积分：击杀、助攻、安放 / 拆除炸弹、MVP */
+  private scoreOf(c: Client): number {
+    return c.kills * SCORE.kill + c.assists * SCORE.assist + c.plants * SCORE.plant + c.defuses * SCORE.defuse + c.mvps * SCORE.mvp;
+  }
+
+  /**
+   * 整场比赛的个人数据，按积分从高到低排好（平分依次看击杀多、死亡少、伤害高）。
+   * 每行：[id, 名字, 队伍, 积分, 击杀, 死亡, 助攻, 爆头击杀, 伤害, MVP, 安放, 拆除, 是不是 AI]
+   */
+  private standings(): (string | number)[][] {
+    const list = this.joinedClients().map((c) => ({ c, score: this.scoreOf(c) }));
+    list.sort((a, b) => b.score - a.score || b.c.kills - a.c.kills || a.c.deaths - b.c.deaths || b.c.dmg - a.c.dmg || a.c.id - b.c.id);
+    return list.map(({ c, score }) => [
+      c.id, c.name, c.team, score, c.kills, c.deaths, c.assists, c.headshots, c.dmg, c.mvps, c.plants, c.defuses, c.bot ? 1 : 0,
+    ]);
+  }
+
+  /** 整场打完：在聊天栏里宣布前三名和他们的称号 */
+  private announceTop() {
+    const top = this.standings().slice(0, RANK_TITLES.length);
+    if (!top.length) return;
+    this.system('本场排名：' + top.map((p, i) => `「${RANK_TITLES[i]}」${p[1]}（${p[3]} 分）`).join(' · '));
+  }
+
   private addMoney(c: Client, amount: number, reason: string) {
     if (!c.state) return;
     const before = c.state.money;
@@ -780,6 +885,12 @@ export class Game {
       b: b ? [b.site, r3(b.x), r3(b.y), r3(b.z), b.at, b.defused ? 1 : b.exploded ? 2 : 0] : null,
       // 还没散的烟雾：[id, x, y, z, 消散 tick]（中途加入的人也能看到）
       sm: this.smokes.map((s) => [s.id, r3(s.x), r3(s.y), r3(s.z), s.until]),
+      // 还在烧的火：[id, x, y, z, 熄灭 tick]
+      fi: this.fires.map((f) => [f.id, r3(f.x), r3(f.y), r3(f.z), f.until]),
+      // 上一回合的 MVP：[id, 名字, 理由]
+      mvp: this.phase === 'end' || this.phase === 'over' ? this.lastMvp : null,
+      // 整场打完：所有人的数据，已按积分排好
+      st: this.phase === 'over' ? this.standings() : undefined,
     };
   }
 
@@ -796,6 +907,7 @@ export class Game {
       at: this.tick + BOMB_TICKS, planter: c.id, defused: false, exploded: false,
     };
     this.phaseEnd = this.bomb.at;
+    c.plants++;
     this.addMoney(c, PLANT_REWARD, '安放炸弹');
     console.log(`[*] ${c.name} 在 ${MAP.bombSites[site].name} 点安放了炸弹`);
     this.sendRound('planted');
@@ -805,16 +917,17 @@ export class Game {
     const b = this.bomb;
     if (!b || b.defused || b.exploded || this.phase !== 'live' || this.sideOf(c.team) !== SIDE_DEFEND) return;
     b.defused = true;
+    c.defuses++;
     this.addMoney(c, DEFUSE_REWARD, '拆除炸弹');
     console.log(`[*] ${c.name} 拆除了炸弹`);
-    this.endRound(this.teamOfSide(SIDE_DEFEND), `${c.name} 拆除了炸弹`, BOMB_WIN_REWARD);
+    this.endRound(this.teamOfSide(SIDE_DEFEND), `${c.name} 拆除了炸弹`, BOMB_WIN_REWARD, c, '拆除了炸弹');
   }
 
   /** 爆炸：进攻方获胜，范围内的人受到伤害（不受墙阻挡，护甲可减伤） */
   private explode() {
     const b = this.bomb!;
     b.exploded = true;
-    this.endRound(this.teamOfSide(SIDE_ATTACK), '炸弹爆炸', BOMB_WIN_REWARD);
+    this.endRound(this.teamOfSide(SIDE_ATTACK), '炸弹爆炸', BOMB_WIN_REWARD, this.clients.get(b.planter) ?? null, '安放的炸弹成功爆炸');
     this.broadcast({ t: 'boom', p: [r3(b.x), r3(b.y), r3(b.z)] });
     for (const v of this.clients.values()) {
       const s = v.state;
@@ -921,7 +1034,41 @@ export class Game {
     return raw;
   }
 
+  /** 记一笔伤害（real 是实际扣掉的血）：伤害报告、助攻和 MVP 都从这里算 */
+  private credit(att: Client, vic: Client, real: number) {
+    if (real <= 0 || att === vic || att.team === vic.team) return;
+    let row = this.dmgLog.get(att.id);
+    if (!row) this.dmgLog.set(att.id, (row = new Map()));
+    const e = row.get(vic.id) ?? { d: 0, n: 0 };
+    e.d += real;
+    e.n++;
+    row.set(vic.id, e);
+    att.dmg += real;
+    att.rDmg += real;
+  }
+
+  /**
+   * 伤害报告：这一回合里我和每个敌人互相打了多少。阵亡时发给死者（带上是谁、用什么杀的），
+   * 回合结束时发给还活着的人。每行：[id, 名字, 我打他的伤害, 次数, 他打我的伤害, 次数, 他还剩多少血]
+   */
+  private sendReport(c: Client, killer: Client | null = null, weapon = -1, head = false) {
+    if (!c.ws) return;
+    const mine = this.dmgLog.get(c.id);
+    const ids = new Set<number>(mine ? mine.keys() : []);
+    for (const [aid, row] of this.dmgLog) if (row.has(c.id)) ids.add(aid);
+    const rows: (string | number)[][] = [];
+    for (const id of ids) {
+      const o = this.clients.get(id);
+      if (!o) continue;
+      const dealt = mine?.get(id), taken = this.dmgLog.get(id)?.get(c.id);
+      rows.push([id, o.name, dealt?.d ?? 0, dealt?.n ?? 0, taken?.d ?? 0, taken?.n ?? 0, o.alive ? Math.max(0, o.hp) : 0]);
+    }
+    rows.sort((a, b) => (b[4] as number) - (a[4] as number) || (b[2] as number) - (a[2] as number));
+    this.send(c, { t: 'dr', dead: c.alive ? 0 : 1, k: killer ? killer.id : 0, w: weapon, h: head ? 1 : 0, rows });
+  }
+
   private damage(att: Client, vic: Client, dmg: number, head: boolean, weapon: number, point: Vec3) {
+    this.credit(att, vic, Math.min(dmg, vic.hp));
     vic.hp -= dmg;
     const killed = vic.hp <= 0;
     this.send(att, { t: 'hit', d: dmg, h: head ? 1 : 0, k: killed ? 1 : 0, p: point.map(r3) });
@@ -965,11 +1112,55 @@ export class Game {
     if (this.smokes.length && this.smokes[0].until <= this.tick) this.smokes = this.smokes.filter((s) => s.until > this.tick);
   }
 
+  /** 火焰：每隔一小会儿烧一次站在里面的人。和高爆手雷一样烧敌人和自己，不烧队友；不受护甲影响 */
+  private stepFires() {
+    if (!this.fires.length) return;
+    const w = WEAPONS[INCENDIARY];
+    const dmg = Math.max(1, Math.round((w.damage * NADE.fireEvery) / 60));
+    for (let i = this.fires.length - 1; i >= 0; i--) {
+      const f = this.fires[i];
+      if (f.until <= this.tick) {
+        this.fires.splice(i, 1);
+        continue;
+      }
+      if ((f.until - this.tick) % NADE.fireEvery !== 0) continue;
+      const owner = this.clients.get(f.owner) ?? null;
+      for (const v of [...this.clients.values()]) {
+        const s = v.state;
+        if (!v.joined || !v.alive || !v.inRound || !s) continue;
+        if (v.team === f.team && v.id !== f.owner) continue;
+        if (v.protectUntil > this.tick) continue;
+        if (!fireReaches([f.x, f.y, f.z], [s.x, s.y, s.z], w.range)) continue;
+        const enemy = owner && owner !== v && owner.team !== v.team ? owner : null;
+        if (enemy) this.credit(enemy, v, Math.min(dmg, v.hp));
+        v.hp -= dmg;
+        const killed = v.hp <= 0;
+        if (enemy) this.send(enemy, { t: 'hit', d: dmg, h: 0, k: killed ? 1 : 0 });
+        this.send(v, { t: 'hurt', d: dmg, a: [r3(f.x), r3(f.z)], f: 1 });
+        if (killed) this.kill(v, enemy ?? (owner === v ? v : null), INCENDIARY, false);
+      }
+    }
+  }
+
   private detonate(n: ServerNade) {
     const p: Vec3 = [n.x, n.y, n.z];
+    if (n.type === INCENDIARY) {
+      // 火焰中心在落点正下方的地面上。离地太高，或者落在烟雾里，就烧不起来
+      const g = fireGround(p);
+      const ok = !!g && !this.smokes.some((s) => Math.hypot(s.x - g[0], s.y - g[1], s.z - g[2]) < WEAPONS[SMOKE].range);
+      this.broadcast({ t: 'det', id: n.id, k: n.type, p: (g ?? p).map(r3), ok: ok ? 1 : 0 });
+      if (ok && g) this.fires.push({ id: n.id, x: g[0], y: g[1], z: g[2], until: this.tick + NADE.fireTicks, owner: n.owner, team: n.team });
+      return;
+    }
     this.broadcast({ t: 'det', id: n.id, k: n.type, p: p.map(r3) });
     if (n.type === SMOKE) {
       this.smokes.push({ id: n.id, x: n.x, y: n.y, z: n.z, until: this.tick + NADE.smokeTicks });
+      // 烟雾会把罩住的火扑灭
+      const out = this.fires.filter((f) => Math.hypot(f.x - n.x, f.y - n.y, f.z - n.z) < WEAPONS[SMOKE].range);
+      if (out.length) {
+        this.fires = this.fires.filter((f) => !out.includes(f));
+        for (const f of out) this.broadcast({ t: 'fo', id: f.id });
+      }
       return;
     }
     const src: Vec3 = [n.x, n.y + 0.1, n.z];
@@ -1031,9 +1222,23 @@ export class Game {
     if (this.phase === 'warmup') vic.respawnAt = this.tick + WARMUP_RESPAWN_TICKS;
     if (killer && killer !== vic) {
       killer.kills++;
+      killer.rKills++;
+      if (head) killer.headshots++;
       if (this.phase !== 'warmup') this.addMoney(killer, WEAPONS[weapon].killReward, `击杀（${WEAPONS[weapon].name}）`);
     }
-    this.broadcast({ t: 'k', k: killer ? killer.id : 0, v: vic.id, w: weapon, h: head ? 1 : 0 });
+    // 助攻：击杀者以外，对他造成伤害最多（而且够多）的那个敌人
+    let assist: Client | null = null;
+    let most = ASSIST_DAMAGE - 1;
+    for (const [aid, row] of this.dmgLog) {
+      const e = row.get(vic.id);
+      const a = this.clients.get(aid);
+      if (!e || !a || a === killer || a.team === vic.team || e.d <= most) continue;
+      most = e.d;
+      assist = a;
+    }
+    if (assist) assist.assists++;
+    this.broadcast({ t: 'k', k: killer ? killer.id : 0, v: vic.id, w: weapon, h: head ? 1 : 0, a: assist ? assist.id : 0 });
+    this.sendReport(vic, killer, weapon, head);
     this.rosterDirty = true;
     this.checkRoundEnd();
   }
@@ -1198,6 +1403,7 @@ export class Game {
 
     this.stepBots();
     this.stepNades();
+    this.stepFires();
     this.stepDrops();
     this.recordHistory();
     if (t % SNAPSHOT_EVERY === 0) this.sendSnapshots();
@@ -1232,7 +1438,7 @@ export class Game {
     const p: (string | number)[][] = [];
     for (const c of this.clients.values()) {
       if (!c.joined) continue;
-      p.push([c.id, c.name, c.team, c.kills, c.deaths, c.rtt, c.alive && c.inRound ? 1 : 0]);
+      p.push([c.id, c.name, c.team, c.kills, c.deaths, c.rtt, c.alive && c.inRound ? 1 : 0, c.assists, c.mvps, this.scoreOf(c)]);
     }
     this.broadcast({ t: 'r', p, s: this.score });
   }

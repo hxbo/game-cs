@@ -1,5 +1,5 @@
 // HUD 全部用 DOM 实现。玩家名字只通过 textContent 写入。
-import { TEAM_CSS, TEAM_NAMES } from '../shared/constants';
+import { RANK_TITLES, SCORE, TEAM_CSS, TEAM_NAMES } from '../shared/constants';
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -11,7 +11,49 @@ export interface RosterEntry {
   deaths: number;
   ping: number;
   alive: boolean;
+  assists: number;
+  mvps: number;
+  /** 个人积分 */
+  score: number;
 }
+
+/** 伤害报告里的一行：这一回合我和某个敌人互相打了多少 */
+export interface ReportRow {
+  name: string;
+  team: number;
+  dealt: number;
+  dealtHits: number;
+  taken: number;
+  takenHits: number;
+  /** 他还剩多少血（已阵亡为 0） */
+  hpLeft: number;
+  /** 就是他杀了我 */
+  killer: boolean;
+}
+
+/** 整场比赛结束时一个人的数据 */
+export interface Standing {
+  id: number;
+  name: string;
+  team: number;
+  score: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  /** 爆头击杀数 */
+  headshots: number;
+  dmg: number;
+  mvps: number;
+  plants: number;
+  defuses: number;
+}
+
+const el = (tag: string, cls = '', text = ''): HTMLElement => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+};
 
 /** 购买菜单里的一张商品卡片 */
 export interface BuyCard {
@@ -40,6 +82,9 @@ export class Hud {
   private crosshair = $('crosshair');
   private hitmarker = $('hitmarker');
   private dmgFlash = $('damage-flash');
+  private burnFlash = $('burn-flash');
+  private reportEl = $('dmgreport');
+  private resultsEl = $('results');
   private dmgInd = $('dmg-indicators');
   private killfeed = $('killfeed');
   private centerMsg = $('center-msg');
@@ -86,13 +131,14 @@ export class Hud {
 
   private hitTimer = 0;
   private flashTimer = 0;
+  private burnTimer = 0;
   private noticeTimer = 0;
   private bannerTimer = 0;
   private bmMsgTimer = 0;
   private last = {
     hp: -1, mag: -1, res: -1, w: '', gap: -1, center: '', money: -1, armor: -1, helmet: false,
     timer: '', phase: '', alive: '', hint: '', spec: '', bm: '', roles: '', prog: '', action: '', equip: '', mark: '',
-    nades: '', flash: -1, fog: -1,
+    nades: '', flash: -1, fog: -1, report: '',
   };
 
   show(v: boolean) {
@@ -211,9 +257,11 @@ export class Hud {
     }
   }
 
-  showBanner(title: string, sub: string, color: string, ms = 4500) {
+  /** extra：第三行小字（回合 MVP） */
+  showBanner(title: string, sub: string, color: string, ms = 4500, extra = '') {
     this.banner.querySelector('.title')!.textContent = title;
     this.banner.querySelector('.sub')!.textContent = sub;
+    this.banner.querySelector('.mvp')!.textContent = extra;
     (this.banner.querySelector('.title') as HTMLElement).style.color = color;
     this.banner.style.borderTopColor = color;
     this.banner.classList.add('show');
@@ -438,7 +486,105 @@ export class Hud {
     setTimeout(() => el.remove(), 1100);
   }
 
-  killFeed(killer: { name: string; team: number } | null, victim: { name: string; team: number }, weapon: string, head: boolean, mine: boolean, icon = '') {
+  /** 站在火里挨烧：屏幕边缘泛一下橙红色 */
+  burn() {
+    this.burnFlash.classList.add('show');
+    clearTimeout(this.burnTimer);
+    this.burnTimer = window.setTimeout(() => this.burnFlash.classList.remove('show'), 120);
+  }
+
+  /**
+   * 伤害报告：阵亡后（或者回合结束时）显示这一回合和每个敌人互相打了多少。rows 为 null 时隐藏。
+   */
+  setReport(title: string, rows: ReportRow[] | null) {
+    const key = rows ? JSON.stringify([title, rows]) : '';
+    if (key === this.last.report) return;
+    this.last.report = key;
+    const box = this.reportEl;
+    box.textContent = '';
+    box.classList.toggle('on', !!rows);
+    if (!rows) return;
+    box.appendChild(el('div', 'dr-title', title));
+    if (!rows.length) {
+      box.appendChild(el('div', 'dr-none', '这一回合没有和敌人互相造成伤害'));
+      return;
+    }
+    const table = el('table');
+    const head = el('tr');
+    for (const [t, cls] of [['对手', ''], ['你对他造成', 'n'], ['他对你造成', 'n'], ['他剩余', 'n']]) head.appendChild(el('th', cls, t));
+    table.appendChild(head);
+    for (const r of rows) {
+      const tr = el('tr', r.killer ? 'killer' : '');
+      const nm = el('td', '', r.name);
+      nm.style.color = TEAM_CSS[r.team] ?? '#fff';
+      if (r.killer) nm.appendChild(el('span', 'tag', '击杀了你'));
+      const dealt = el('td', 'n' + (r.dealt > 0 ? ' give' : ' zero'), r.dealt > 0 ? `${r.dealt}（${r.dealtHits} 次）` : '—');
+      const taken = el('td', 'n' + (r.taken > 0 ? ' take' : ' zero'), r.taken > 0 ? `${r.taken}（${r.takenHits} 次）` : '—');
+      const left = el('td', 'n' + (r.hpLeft > 0 ? '' : ' zero'), r.hpLeft > 0 ? `${r.hpLeft} 血` : '已阵亡');
+      tr.append(nm, dealt, taken, left);
+      table.appendChild(tr);
+    }
+    box.appendChild(table);
+  }
+
+  /**
+   * 整场比赛结束的总积分面板：前三名的领奖台（各有称号）+ 所有人的数据。list 已经按名次排好。
+   * @param rounds 一共打了几回合（算每回合平均伤害用）
+   */
+  showResults(list: Standing[], myId: number, winner: number, score: number[], rounds: number) {
+    const box = this.resultsEl;
+    box.textContent = '';
+    const panel = el('div', 'rs-panel');
+    const h = el('h1', '', `${TEAM_NAMES[winner] ?? ''}赢得比赛！`);
+    h.style.color = TEAM_CSS[winner] ?? '#fff';
+    panel.append(h, el('div', 'rs-sub', `最终比分 ${score[0]} : ${score[1]} · 共 ${rounds} 回合`));
+
+    // 领奖台：第一名在中间，第二名在左，第三名在右
+    const podium = el('div', 'rs-podium');
+    list.slice(0, RANK_TITLES.length).forEach((p, i) => {
+      const card = el('div', `rs-card r${i + 1}` + (p.id === myId ? ' me' : ''));
+      card.append(el('div', 'rs-rank', `第 ${i + 1} 名`), el('div', 'rs-title', RANK_TITLES[i]));
+      const nm = el('div', 'rs-name', p.name);
+      nm.style.color = TEAM_CSS[p.team] ?? '#fff';
+      card.append(nm, el('div', 'rs-score', String(p.score)), el('div', 'rs-unit', '分'),
+        el('div', 'rs-kda', `${p.kills} 杀 / ${p.deaths} 死 / ${p.assists} 助攻`));
+      podium.appendChild(card);
+    });
+    panel.appendChild(podium);
+
+    const table = el('table');
+    const head = el('tr');
+    const cols: [string, string][] = [['名次', 'n'], ['玩家', ''], ['积分', 'n'], ['击杀', 'n'], ['死亡', 'n'], ['助攻', 'n'],
+      ['爆头率', 'n'], ['回合均伤', 'n'], ['MVP', 'n'], ['下包 / 拆弹', 'n']];
+    for (const [t, cls] of cols) head.appendChild(el('th', cls, t));
+    table.appendChild(head);
+    list.forEach((p, i) => {
+      const tr = el('tr', (p.id === myId ? 'me ' : '') + (i < RANK_TITLES.length ? `r${i + 1}` : ''));
+      const nm = el('td', '', p.name);
+      nm.style.color = TEAM_CSS[p.team] ?? '#fff';
+      if (i < RANK_TITLES.length) nm.appendChild(el('span', 'badge', RANK_TITLES[i]));
+      const hs = p.kills > 0 ? `${Math.round((p.headshots / p.kills) * 100)}%` : '—';
+      const adr = rounds > 0 ? String(Math.round(p.dmg / rounds)) : '0';
+      tr.append(el('td', 'n', String(i + 1)), nm, el('td', 'n sc', String(p.score)), el('td', 'n', String(p.kills)),
+        el('td', 'n', String(p.deaths)), el('td', 'n', String(p.assists)), el('td', 'n', hs), el('td', 'n', adr),
+        el('td', 'n', p.mvps > 0 ? `★ ${p.mvps}` : '—'), el('td', 'n', `${p.plants} / ${p.defuses}`));
+      table.appendChild(tr);
+    });
+    const wrap = el('div', 'rs-table');
+    wrap.appendChild(table);
+    panel.append(wrap, el('div', 'rs-foot',
+      `积分 = 击杀 ×${SCORE.kill} + 助攻 ×${SCORE.assist} + 安放 / 拆除炸弹 ×${SCORE.plant} + 回合 MVP ×${SCORE.mvp} · 下一场马上开始`));
+    box.appendChild(panel);
+    box.classList.remove('hidden');
+  }
+
+  hideResults() {
+    this.resultsEl.classList.add('hidden');
+  }
+
+  /** assist：助攻的人（跟在击杀者后面，小一号） */
+  killFeed(killer: { name: string; team: number } | null, victim: { name: string; team: number }, weapon: string, head: boolean, mine: boolean, icon = '',
+    assist: { name: string; team: number } | null = null) {
     const row = document.createElement('div');
     row.className = 'kf' + (mine ? ' me' : '');
     if (killer) {
@@ -446,6 +592,11 @@ export class Hud {
       k.textContent = killer.name;
       k.style.color = TEAM_CSS[killer.team];
       row.appendChild(k);
+    }
+    if (assist) {
+      const a = el('span', 'as', `+ ${assist.name}`);
+      a.style.color = TEAM_CSS[assist.team];
+      row.appendChild(a);
     }
     if (icon) {
       const im = document.createElement('img');
@@ -561,19 +712,20 @@ export class Hud {
       col.appendChild(h);
       const table = document.createElement('table');
       const head = document.createElement('tr');
-      for (const [t, cls] of [['玩家', ''], ['击杀', 'n'], ['死亡', 'n'], ['延迟', 'n']]) {
+      for (const [t, cls] of [['玩家', ''], ['积分', 'n'], ['击杀', 'n'], ['死亡', 'n'], ['助攻', 'n'], ['MVP', 'n'], ['延迟', 'n']]) {
         const th = document.createElement('th');
         th.textContent = t;
         if (cls) th.className = cls;
         head.appendChild(th);
       }
       table.appendChild(head);
-      const players = roster.filter((p) => p.team === team).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+      const players = roster.filter((p) => p.team === team).sort((a, b) => b.score - a.score || b.kills - a.kills || a.deaths - b.deaths);
       for (const p of players) {
         const tr = document.createElement('tr');
         if (p.id === myId) tr.classList.add('me');
         if (!p.alive) tr.classList.add('dead');
-        const cells: [string, string][] = [[p.name, ''], [String(p.kills), 'n'], [String(p.deaths), 'n'], [String(p.ping), 'n']];
+        const cells: [string, string][] = [[p.name, ''], [String(p.score), 'n'], [String(p.kills), 'n'], [String(p.deaths), 'n'],
+          [String(p.assists), 'n'], [p.mvps > 0 ? `★${p.mvps}` : '', 'n'], [String(p.ping), 'n']];
         for (const [t, cls] of cells) {
           const td = document.createElement('td');
           td.textContent = t;

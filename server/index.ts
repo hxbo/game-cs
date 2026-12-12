@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { DEFAULT_PORT, type GameMode } from '../shared/constants';
 import { MAP, MAP_IDS, setMap } from '../shared/map';
-import { setBotDifficulty } from './bots';
+import { DIFFICULTY, setBotDifficulty } from './bots';
 import { Game } from './game';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,7 +23,7 @@ const mode: GameMode = modeArg === 'elim' ? 'elim' : 'bomb';
 const botsArg = process.argv.find((a) => a.startsWith('--bots='))?.slice(7) ?? process.env.BOTS ?? '5';
 const bots = Number.isFinite(Number(botsArg)) ? Math.max(0, Math.min(8, Math.floor(Number(botsArg)))) : 5;
 
-// AI 枪法：--difficulty=easy / normal / hard（或环境变量 DIFFICULTY），默认 normal
+// AI 枪法（房间的默认值，第一个进入的玩家可以在启动界面改）：--difficulty=rookie / easy / normal / hard（或环境变量 DIFFICULTY），默认 normal
 const difficulty = setBotDifficulty(process.argv.find((a) => a.startsWith('--difficulty='))?.slice(13) ?? process.env.DIFFICULTY ?? 'normal');
 // 地图（房间的默认值，同上）：--map=depot（仓储区，默认）或 --map=desert（沙漠小镇）；也可以用环境变量 MAP
 const mapArg = process.argv.find((a) => a.startsWith('--map='))?.slice(6) ?? process.env.MAP ?? 'depot';
@@ -121,7 +121,7 @@ async function main() {
   });
 
   server.on('error', (err: NodeJS.ErrnoException) => {
-    if (err.code === 'EADDRINUSE') console.error(`端口 ${port} 已被占用，可以用 PORT=3001 之类的环境变量换一个端口。`);
+    if (err.code === 'EADDRINUSE') console.error(`端口 ${port} 已被占用，可以用 PORT=37651 之类的环境变量换一个端口。`);
     else console.error(err);
     process.exit(1);
   });
@@ -129,9 +129,8 @@ async function main() {
   server.listen(port, '0.0.0.0', () => {
     game.start();
     console.log('');
-    const diffName = { easy: '简单', normal: '普通', hard: '困难' }[difficulty] ?? difficulty;
-    console.log(`  方块前线 服务器已启动${dev ? '（开发模式）' : ''} · ${mode === 'bomb' ? '爆破模式' : '团队歼灭模式'} · AI 枪法：${diffName}`);
-    console.log(`  默认房间：${MAP.name} · ${bots ? `每队 ${bots} 人（不够的由 AI 补齐）` : '不补 AI'}；第一个进入的玩家可以在启动界面改地图和两队人数`);
+    console.log(`  方块前线 服务器已启动${dev ? '（开发模式）' : ''} · ${mode === 'bomb' ? '爆破模式' : '团队歼灭模式'}`);
+    console.log(`  默认房间：${MAP.name} · ${bots ? `每队 ${bots} 人（不够的由 AI 补齐）` : '不补 AI'}；AI 水平「${DIFFICULTY[difficulty].name}」；第一个进入的玩家可以在启动界面改地图、两队人数和 AI 水平`);
     console.log(`  本机:   http://localhost:${port}`);
     for (const u of lanUrls()) console.log(`  局域网: ${u}`);
     console.log('');

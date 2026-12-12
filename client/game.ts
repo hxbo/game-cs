@@ -16,13 +16,13 @@ import {
 } from '../shared/sim';
 import { NADE } from '../shared/grenade';
 import {
-  BOMB, FLASH, GRENADE_SLOTS, HE, HELMET_ONLY_PRICE, SHOP, SHOP_KIT, SLOT_BOMB, SLOTS, WEAPONS,
+  BOMB, FLASH, GRENADE_SLOTS, HE, HELMET_ONLY_PRICE, INCENDIARY, SHOP, SHOP_KIT, SLOT_BOMB, SLOTS, WEAPONS,
 } from '../shared/weapons';
 import { Sound } from './audio';
 import { DropsView } from './drops';
 import { Effects, surfaceAt } from './effects';
 import { BOMB_LED, buildWorldGun } from './guns';
-import { Hud, type BuyCard, type RosterEntry } from './hud';
+import { Hud, type BuyCard, type ReportRow, type RosterEntry, type Standing } from './hud';
 import { itemIcons } from './icons';
 import { Input } from './input';
 import { NadesView } from './nades';
@@ -76,7 +76,7 @@ const BUY_GROUPS = [
   { title: '手枪', items: [0, 1] },
   { title: '冲锋枪 / 霰弹枪', items: [2, 3] },
   { title: '步枪 / 狙击枪', items: [4, 5, 6] },
-  { title: '投掷物', items: [10, 11, 12] },
+  { title: '投掷物', items: [10, 11, 12, 13] },
   { title: '装备', items: [7, 8, SHOP_KIT] },
 ];
 
@@ -197,6 +197,10 @@ export class Game {
   private flashDur = 0;
   /** 服务器发来的烟雾列表，等时钟同步好了再用 */
   private smokeList: number[][] | null = null;
+  /** 服务器发来的火焰列表，同上 */
+  private fireList: number[][] | null = null;
+  /** 最近一份伤害报告（阵亡时、回合结束时服务器发来）；新的一条命 / 新回合清掉 */
+  private report: { title: string; rows: ReportRow[] } | null = null;
 
   private rtt = 0;
   private chatOpen = false;
@@ -305,7 +309,7 @@ export class Game {
   }
 
   /** room：启动界面选的地图和两队人数，房间里还没有人时才会生效 */
-  async join(name: string, room?: { map: string; size?: [number, number] }) {
+  async join(name: string, room?: { map: string; size?: [number, number]; ai?: string }) {
     this.sound.init();
     await this.net.connect();
     const ok = new Promise<void>((resolve, reject) => {
@@ -557,6 +561,7 @@ export class Game {
           const w = WEAPONS[item.weapon];
           stat = item.weapon === HE ? `爆炸伤害 ${w.damage} · 半径 ${w.range} 米`
             : item.weapon === FLASH ? `致盲看到它的人 · 最多带 ${w.mag} 颗`
+            : item.weapon === INCENDIARY ? `落地起火烧 ${NADE.fireTicks / 60} 秒 · 每秒 ${w.damage} 伤害`
             : `挡住视线 ${NADE.smokeTicks / 60} 秒`;
           img = this.icons.get(`w${item.weapon}`) ?? '';
           const n = s.inv[w.slot] === item.weapon ? s.ammo[w.slot] : 0;
@@ -626,6 +631,11 @@ export class Game {
         }
         break;
       case 'det': this.onDetonate(m); break;
+      case 'fo':
+        // 火被烟雾扑灭了
+        this.nades.extinguish(m.id, performance.now());
+        break;
+      case 'dr': this.onReport(m); break;
       case 'fl': {
         // 被闪光弹闪到；还没恢复时又被闪，取更长的那个
         const now = performance.now();
@@ -666,7 +676,21 @@ export class Game {
     this.bomb = Array.isArray(m.b) ? { site: m.b[0], pos: [m.b[1], m.b[2], m.b[3]], at: m.b[4], state: m.b[5] } : null;
     if (this.bomb && (!prevBomb || prevBomb.at !== this.bomb.at)) this.beepT = 0;
     if (Array.isArray(m.sm)) this.smokeList = m.sm;
-    if (m.ev === 'freeze' || m.ev === 'warmup') this.nades.clearFlying();
+    if (Array.isArray(m.fi)) this.fireList = m.fi;
+    if (m.ev === 'freeze' || m.ev === 'warmup') {
+      this.nades.clearFlying();
+      this.report = null;
+    }
+    // 整场打完：总积分面板一直显示到下一场开始
+    if (m.ph === 'over' && Array.isArray(m.st)) {
+      const list: Standing[] = (m.st as any[][]).map((a) => ({
+        id: a[0], name: String(a[1]), team: a[2], score: a[3], kills: a[4], deaths: a[5], assists: a[6],
+        headshots: a[7], dmg: a[8], mvps: a[9], plants: a[10], defuses: a[11],
+      }));
+      this.hud.showResults(list, this.myId, m.s[0] > m.s[1] ? 0 : 1, m.s, m.r);
+    } else {
+      this.hud.hideResults();
+    }
     this.hud.setTeamScore(m.s[0], m.s[1]);
     const side = this.mySide;
     switch (m.ev) {
@@ -700,7 +724,8 @@ export class Game {
       case 'end':
         if (this.bomb?.state === 1) this.sound.defused();
         if (m.w >= 0) {
-          this.hud.showBanner(`${TEAM_NAMES[m.w]}获胜`, m.why, TEAM_CSS[m.w]);
+          const mvp = Array.isArray(m.mvp) ? `★ MVP：${m.mvp[1]} · ${m.mvp[2]}` : '';
+          this.hud.showBanner(`${TEAM_NAMES[m.w]}获胜`, m.why, TEAM_CSS[m.w], 4500, mvp);
           this.sound.roundEnd(m.w === this.myTeam);
         } else {
           this.hud.showBanner('平局', m.why, '#dddddd');
@@ -708,8 +733,10 @@ export class Game {
         }
         break;
       case 'over': {
+        // 结果在总积分面板里（见上面），这里只把回合结束的横幅收起来
         const w = m.s[0] > m.s[1] ? 0 : 1;
-        this.hud.showBanner(`${TEAM_NAMES[w]}赢得比赛！`, `最终比分 ${m.s[0]} : ${m.s[1]}`, TEAM_CSS[w], 9500);
+        this.hud.hideBanner();
+        this.report = null;
         this.sound.roundEnd(w === this.myTeam);
         break;
       }
@@ -759,6 +786,7 @@ export class Game {
       this.stepDist = 0;
       this.killerName = '';
       this.flashDur = 0;
+      this.report = null;
       if (me.alive) {
         this.switchingTeam = false;
         this.vm.reset(me.inv[me.slot]);
@@ -803,7 +831,10 @@ export class Game {
   private onRoster(m: any) {
     this.roster.clear();
     for (const a of m.p as any[][]) {
-      this.roster.set(a[0], { id: a[0], name: String(a[1]), team: a[2], kills: a[3], deaths: a[4], ping: a[5], alive: !!a[6] });
+      this.roster.set(a[0], {
+        id: a[0], name: String(a[1]), team: a[2], kills: a[3], deaths: a[4], ping: a[5], alive: !!a[6],
+        assists: a[7] ?? 0, mvps: a[8] ?? 0, score: a[9] ?? 0,
+      });
     }
     this.score = m.s;
     this.hud.setTeamScore(m.s[0], m.s[1]);
@@ -862,7 +893,7 @@ export class Game {
   private onDetonate(m: any) {
     if (!Array.isArray(m.p)) return;
     const pos: Vec3 = [m.p[0], m.p[1], m.p[2]];
-    this.nades.onDetonate(m.id, m.k, pos, performance.now());
+    this.nades.onDetonate(m.id, m.k, pos, performance.now(), m.ok !== 0);
     if (m.k === HE) {
       const cam = this.world.camera.position;
       const d = Math.hypot(cam.x - pos[0], cam.y - pos[1], cam.z - pos[2]);
@@ -903,6 +934,8 @@ export class Game {
     this.kickP.kick(THREE.MathUtils.degToRad(2.6 * k));
     this.kickY.kick(THREE.MathUtils.degToRad((Math.random() - 0.5) * 3 * k));
     this.kickR.kick(THREE.MathUtils.degToRad((Math.random() - 0.5) * 5 * k));
+    // 被火烧：屏幕边缘泛橙色
+    if (m.f) this.hud.burn();
     if (!this.pred || !Array.isArray(m.a)) return;
     const dx = m.a[0] - this.pred.x, dz = m.a[1] - this.pred.z;
     const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
@@ -911,15 +944,36 @@ export class Game {
     this.hud.hurt(Math.atan2(right, fwd));
   }
 
+  /** 伤害报告：这一回合我和每个敌人互相打了多少 */
+  private onReport(m: any) {
+    if (!Array.isArray(m.rows)) return;
+    const rows: ReportRow[] = (m.rows as any[][]).map((a) => ({
+      name: String(a[1]), team: this.roster.get(a[0])?.team ?? 1 - this.myTeam,
+      dealt: a[2], dealtHits: a[3], taken: a[4], takenHits: a[5], hpLeft: a[6], killer: !!m.dead && a[0] === m.k,
+    }));
+    let title = '本回合伤害';
+    if (m.dead) {
+      const killer = m.k && m.k !== this.myId ? this.roster.get(m.k) : undefined;
+      const wname = WEAPONS[m.w]?.name ?? '';
+      title = killer ? `你被 ${killer.name} 用 ${wname}${m.h ? ' 爆头' : ''}击杀`
+        : m.k === this.myId ? `你被自己的${wname}杀死了`
+        : m.w === BOMB ? '你被炸弹炸死了' : '你阵亡了';
+    }
+    this.report = { title, rows };
+  }
+
   private onKill(m: any) {
     const killer = m.k ? this.roster.get(m.k) : undefined;
     const victim = this.roster.get(m.v);
+    const assist = m.a ? this.roster.get(m.a) : undefined;
     const wname = WEAPONS[m.w]?.name ?? '?';
     this.hud.killFeed(
       killer && m.k !== m.v ? { name: killer.name, team: killer.team } : null,
       victim ? { name: victim.name, team: victim.team } : { name: '?', team: 0 },
-      wname, !!m.h, m.k === this.myId || m.v === this.myId, this.icons.get(`w${m.w}`) ?? '',
+      wname, !!m.h, m.k === this.myId || m.v === this.myId || m.a === this.myId, this.icons.get(`w${m.w}`) ?? '',
+      assist ? { name: assist.name, team: assist.team } : null,
     );
+    if (m.a === this.myId) this.hud.flashNotice('助攻');
     if (victim) victim.alive = false;
     if (m.v === this.myId) this.killerName = killer && m.k !== m.v ? killer.name : '';
     if (m.k === this.myId && m.v !== this.myId) this.hud.flashNotice(m.h ? '爆头击杀' : '击杀');
@@ -1125,6 +1179,10 @@ export class Game {
     if (this.smokeList && this.tickOffset !== null) {
       this.nades.syncSmokes(this.smokeList, (tick) => performance.now() + (tick - this.serverTick()) * TICK_MS);
       this.smokeList = null;
+    }
+    if (this.fireList && this.tickOffset !== null) {
+      this.nades.syncFires(this.fireList, (tick) => performance.now() + (tick - this.serverTick()) * TICK_MS);
+      this.fireList = null;
     }
     const fog = this.nades.update(dt, performance.now(), this.world.camera.position);
     this.hud.setSmoke(this.joined ? fog * 0.97 : 0);
@@ -1576,6 +1634,9 @@ export class Game {
     } else {
       this.hud.setCenter('');
     }
+    // 伤害报告：阵亡之后一直显示到下一回合；活到回合结束的人在结算时显示
+    const showReport = !!this.report && !this.scoreboardOpen && this.phase !== 'over' && (!this.alive || this.phase === 'end');
+    this.hud.setReport(this.report?.title ?? '', showReport ? this.report!.rows : null);
     let spec = '';
     if (this.isSpectating()) {
       const t = this.spectateTarget();

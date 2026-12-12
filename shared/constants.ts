@@ -14,7 +14,7 @@ export const HISTORY_TICKS = 60;
 export const SPAWN_PROTECT_TICKS = 2 * TICK_RATE;
 export const MAX_HP = 100;
 export const MAX_PLAYERS = 16;
-export const DEFAULT_PORT = 3000;
+export const DEFAULT_PORT = 37650;
 
 // ---- 回合与经济 ----
 export type Phase = 'warmup' | 'freeze' | 'live' | 'end' | 'over';
@@ -37,7 +37,16 @@ export const FREEZE_TICKS = 5 * TICK_RATE;
 export const BUY_TICKS = 20 * TICK_RATE;
 export const ROUND_TICKS = 115 * TICK_RATE;
 export const ROUND_END_TICKS = 5 * TICK_RATE;
-export const MATCH_OVER_TICKS = 10 * TICK_RATE;
+/** 整场打完后停留多久（显示总积分面板），然后自动开下一场 */
+export const MATCH_OVER_TICKS = 15 * TICK_RATE;
+
+// ---- 积分与评选 ----
+/** 个人积分：击杀、助攻、安放 / 拆除炸弹、回合 MVP 各得多少分 */
+export const SCORE = { kill: 2, assist: 1, plant: 2, defuse: 2, mvp: 1 } as const;
+/** 对一个敌人造成至少这么多伤害、但最后一枪不是自己打的，算一次助攻 */
+export const ASSIST_DAMAGE = 40;
+/** 整场比赛总积分前三名的称号 */
+export const RANK_TITLES = ['战神', '王牌', '悍将'] as const;
 
 // ---- 爆破模式 ----
 /** bomb：爆破（默认）；elim：只比团队歼灭 */

@@ -7,10 +7,10 @@
 //   3. 交火（fight）：点射 → 横移 → 急停再打；换弹找掩体；打空了掏手枪
 // 另外有一套投掷物逻辑：用和游戏里完全相同的弹道试算，找到能把雷扔到目标点的角度再出手。
 import { BTN, PHYS, PLANT_TICKS, SIDE_ATTACK, type GameMode, type Phase } from '../shared/constants';
-import { NADE, blockedByWorld, createNade, nadeDone, segmentInSphere, stepNade } from '../shared/grenade';
+import { NADE, blockedByWorld, createNade, fireReaches, nadeDone, segmentInSphere, stepNade } from '../shared/grenade';
 import { MAP, bombSiteAt, type Vec3 } from '../shared/map';
 import { MOVE_ACCURATE, aimDir, canDefuseHere, eyeHeight, inBuyZone, plantBlocker, type PlayerState } from '../shared/sim';
-import { BOMB, FLASH, HE, SHOP, SLOT_BOMB, SMOKE, WEAPONS } from '../shared/weapons';
+import { BOMB, FLASH, HE, INCENDIARY, SHOP, SLOT_BOMB, SMOKE, WEAPONS } from '../shared/weapons';
 import { canWalk, findPath, groundAt, nearWall, randomPointIn, randomPointNear, type P2 } from './nav';
 
 /** AI 眼里的另一个玩家 */
@@ -31,6 +31,15 @@ export interface BotNade {
   /** 预计的引爆位置（烟雾弹是出手位置） */
   x: number; y: number; z: number;
   age: number;
+}
+
+/** 燃烧弹烧起来的一团火 */
+export interface BotFire {
+  x: number; y: number; z: number;
+  r: number;
+  team: number;
+  owner: number;
+  until: number;
 }
 
 /** 队伍共享的敌情：谁在什么时候在哪被看到过 */
@@ -65,6 +74,8 @@ export interface BotWorld {
   /** 本回合进攻方打算去的炸弹点 */
   attackSite: number;
   smokes: { x: number; y: number; z: number; r: number }[];
+  /** 还在烧的火（燃烧弹）：地面上半径 r 的圆；team / owner 是扔的人 */
+  fires: BotFire[];
   nades: BotNade[];
   /** 所有活着的玩家 */
   players: BotSeen[];
@@ -102,6 +113,8 @@ const BUY = {
 };
 const DEAGLE = 2, SMG = 3, SHOTGUN = 4, RIFLE = 5, CARBINE = 6;
 const SLOT_HE = WEAPONS[HE].slot, SLOT_FLASH = WEAPONS[FLASH].slot, SLOT_SMOKE = WEAPONS[SMOKE].slot;
+const SLOT_FIRE = WEAPONS[INCENDIARY].slot;
+const FIRE_R = WEAPONS[INCENDIARY].range;
 
 /** 各种武器愿意开火的最远距离（米）：再远就先靠近 */
 const REACH: Record<string, number> = {
@@ -126,8 +139,14 @@ const siteMark = (k: number): P2 => [MAP.bombSites[k].mark[0], MAP.bombSites[k].
 
 // ---------------------------------------------------------------- 难度
 
-/** AI 枪法的难度档位。启动参数 --difficulty=easy / normal / hard 选择，默认 normal */
+/**
+ * AI 枪法的难度档位。第一个进房间的玩家在启动界面上选；
+ * 没人选过时用启动参数 --difficulty=rookie / easy / normal / hard 指定的，默认 normal。
+ */
 export interface BotDifficulty {
+  /** 启动界面上显示的名字和一句话说明 */
+  name: string;
+  desc: string;
   /** 个体水平的范围：反应、瞄准误差、点射间隔都除以它 */
   skill: [number, number];
   /** 瞄准误差的倍数（越大越不准） */
@@ -143,19 +162,38 @@ export interface BotDifficulty {
 }
 
 export const DIFFICULTY: Record<string, BotDifficulty> = {
-  easy: { skill: [0.55, 0.95], aimError: 2.6, react: 2.1, turn: 0.15, headHunters: 0.02, comp: -0.28 },
-  normal: { skill: [0.65, 1.1], aimError: 1.8, react: 1.6, turn: 0.19, headHunters: 0.08, comp: -0.16 },
-  hard: { skill: [0.75, 1.3], aimError: 1, react: 1, turn: 0.28, headHunters: 0.25, comp: 0 },
+  rookie: {
+    name: '新手', desc: '反应慢，枪口跟不上人，连射基本打飘',
+    skill: [0.5, 0.85], aimError: 4.2, react: 3, turn: 0.11, headHunters: 0, comp: -0.38,
+  },
+  easy: {
+    name: '简单', desc: '反应偏慢，中远距离经常打不中',
+    skill: [0.55, 0.95], aimError: 3.1, react: 2.3, turn: 0.14, headHunters: 0, comp: -0.3,
+  },
+  normal: {
+    name: '普通', desc: '会失误的普通玩家，近距离有威胁',
+    skill: [0.6, 1.05], aimError: 2.3, react: 1.8, turn: 0.17, headHunters: 0.04, comp: -0.22,
+  },
+  hard: {
+    name: '困难', desc: '反应快、压枪稳，有人专打头',
+    skill: [0.75, 1.3], aimError: 1, react: 1, turn: 0.28, headHunters: 0.25, comp: 0,
+  },
 };
+/** 从易到难 */
+export const DIFFICULTY_IDS = ['rookie', 'easy', 'normal', 'hard'] as const;
 
-let diff = DIFFICULTY.normal;
+let diffId = 'normal';
+let diff = DIFFICULTY[diffId];
 
-/** 设置难度；只影响之后新加入的 AI */
+/** 设置难度；只影响之后新加入的 AI。不认识的名字当作 normal */
 export function setBotDifficulty(name: string): string {
-  const key = name in DIFFICULTY ? name : 'normal';
-  diff = DIFFICULTY[key];
-  return key;
+  diffId = Object.hasOwn(DIFFICULTY, name) ? name : 'normal';
+  diff = DIFFICULTY[diffId];
+  return diffId;
 }
+
+/** 当前的难度档位 */
+export const botDifficulty = (): string => diffId;
 
 // ---------------------------------------------------------------- 地图上的关键位置
 
@@ -271,6 +309,11 @@ export function solveThrow(s: PlayerState, type: number, tgt: Vec3): Throw | nul
         // 高爆：落点离目标近、炸得到，而且别炸到自己
         if (off > 3.4 || self < 8.5 || blockedByWorld(land, tgt)) continue;
         score = off + Math.abs(n.y - tgt[1]) * 0.5;
+      } else if (type === INCENDIARY) {
+        // 燃烧弹：一落地就烧。落点要在目标脚边、火烧得到他，而且烧不到自己
+        if (!n.landed || off > 2 || self < FIRE_R + 2.5) continue;
+        if (!fireReaches([n.x, n.y - NADE.radius, n.z], [tgt[0], tgt[1] - 0.1, tgt[2]], FIRE_R)) continue;
+        score = off;
       } else {
         if (off > 3.5 || self < 4) continue;
         score = off;
@@ -385,6 +428,8 @@ export class BotBrain {
   private lostTried = false;
   private entrySmokeTries = 0;
   private entryFlashTried = false;
+  /** 这条命已经往炸弹上扔过燃烧弹了 */
+  private fireTried = false;
   /** 自己的闪光弹还没炸：原地等着，朝 lookAwayYaw 看 */
   private lookAwayUntil = 0;
   private lookAwayYaw = 0;
@@ -433,6 +478,7 @@ export class BotBrain {
     this.lostTried = false;
     this.entrySmokeTries = 0;
     this.entryFlashTried = false;
+    this.fireTried = false;
     this.lookAwayUntil = 0;
     this.plantSpot = null;
     this.burst = 0;
@@ -491,9 +537,11 @@ export class BotBrain {
       return this.finish(cmd);
     }
 
-    // ---- 拆弹 / 安放：站定不动 ----
-    if (this.tryDefuse(s, w, !!target, cmd)) return cmd;
-    if (this.tryPlant(s, w, !!target, cmd)) return cmd;
+    // ---- 拆弹 / 安放：站定不动。站在火里的话，血不够撑到做完就先出去 ----
+    const burning = this.inFire(me, w);
+    const lasts = (ticks: number) => !burning || me.hp > (ticks / 60) * WEAPONS[INCENDIARY].damage + 8;
+    if (lasts((s.kit ? 5 : 10) * 60 - s.defuse) && this.tryDefuse(s, w, !!target, cmd)) return cmd;
+    if (lasts(PLANT_TICKS - s.plant) && this.tryPlant(s, w, !!target, cmd)) return cmd;
 
     // ---- 投掷物 ----
     this.considerThrow(me, w, target, board);
@@ -502,6 +550,7 @@ export class BotBrain {
     if (target) this.fight(me, target, w, cmd);
     else this.travel(me, w, cmd);
     this.dodge(me, w, cmd);
+    this.avoidFire(me, w, cmd);
     return this.finish(cmd);
   }
 
@@ -554,6 +603,7 @@ export class BotBrain {
         if (s.inv[SLOT_FLASH] < 0 && Math.random() < 0.65) want(BUY.nade(FLASH), WEAPONS[FLASH].price);
         if (s.inv[SLOT_HE] < 0 && Math.random() < 0.55) want(BUY.nade(HE), WEAPONS[HE].price);
         if (s.inv[SLOT_SMOKE] < 0 && Math.random() < 0.5) want(BUY.nade(SMOKE), WEAPONS[SMOKE].price);
+        if (s.inv[SLOT_FIRE] < 0 && Math.random() < 0.3) want(BUY.nade(INCENDIARY), WEAPONS[INCENDIARY].price);
       }
       this.buyQueue = q;
       this.nextBuyAt = w.tick + Math.round(rnd(20, 110));
@@ -810,17 +860,17 @@ export class BotBrain {
     }
   }
 
-  /** 高爆手雷要炸在脚边了：先跑开 */
+  /** 高爆手雷要炸在脚边了、燃烧弹要落在脚边了：先跑开 */
   private dodge(me: BotSelf, w: BotWorld, cmd: BotCmd) {
     const s = me.state;
     for (const n of w.nades) {
       // 刚出手的反应不过来
-      if (n.type !== HE || n.age < 25) continue;
+      if ((n.type !== HE && n.type !== INCENDIARY) || n.age < 25) continue;
       // 队友的雷不伤人
       if (n.team === me.team && n.owner !== me.id) continue;
       const dx = s.x - n.x, dz = s.z - n.z;
       const d = Math.hypot(dx, dz);
-      if (d > 7.5 || blockedByWorld([s.x, s.y + 1.2, s.z], [n.x, n.y + 0.1, n.z])) continue;
+      if (d > (n.type === HE ? 7.5 : FIRE_R + 1.2) || blockedByWorld([s.x, s.y + 1.2, s.z], [n.x, n.y + 0.1, n.z])) continue;
       const base = d > 0.2 ? Math.atan2(dz, dx) : me.id;
       for (const off of [0, 0.8, -0.8, 1.5, -1.5]) {
         const ax = Math.cos(base + off), az = Math.sin(base + off);
@@ -833,6 +883,55 @@ export class BotBrain {
     }
   }
 
+  /** 这团火烧不烧我：敌人扔的和自己扔的会烧，队友扔的不会 */
+  private fireHurts(f: BotFire, me: BotSelf): boolean {
+    return f.team !== me.team || f.owner === me.id;
+  }
+
+  /** 是不是正站在会烧到自己的火里 */
+  private inFire(me: BotSelf, w: BotWorld): boolean {
+    const s = me.state;
+    return w.fires.some((f) => this.fireHurts(f, me) && fireReaches([f.x, f.y, f.z], [s.x, s.y, s.z], f.r));
+  }
+
+  /** 这一 tick 按着的方向键对应的移动方向（单位向量）；没在走返回 null */
+  private moveDir(cmd: BotCmd): [number, number] | null {
+    const fwd = (cmd.b & BTN.FWD ? 1 : 0) - (cmd.b & BTN.BACK ? 1 : 0);
+    const side = (cmd.b & BTN.RIGHT ? 1 : 0) - (cmd.b & BTN.LEFT ? 1 : 0);
+    if (!fwd && !side) return null;
+    const sy = Math.sin(this.aimYaw), cy = Math.cos(this.aimYaw);
+    const x = -sy * fwd + cy * side, z = -cy * fwd - sy * side;
+    const len = Math.hypot(x, z);
+    return [x / len, z / len];
+  }
+
+  /** 火：站在火里就往外跑；要走的方向前面一步是火，就先停下等它烧完 */
+  private avoidFire(me: BotSelf, w: BotWorld, cmd: BotCmd) {
+    if (!w.fires.length) return;
+    const s = me.state;
+    for (const f of w.fires) {
+      if (!this.fireHurts(f, me)) continue;
+      const dx = s.x - f.x, dz = s.z - f.z;
+      const d = Math.hypot(dx, dz);
+      if (d > f.r + 2.5 || Math.abs(s.y - f.y) > 1.6) continue;
+      const c: Vec3 = [f.x, f.y, f.z];
+      if (fireReaches(c, [s.x, s.y, s.z], f.r + 0.25)) {
+        // 朝背离火焰中心的方向跑，那边走不通就换个角度
+        const base = d > 0.2 ? Math.atan2(dz, dx) : me.id;
+        for (const off of [0, 0.7, -0.7, 1.4, -1.4, 2.2, -2.2, Math.PI]) {
+          const ax = Math.cos(base + off), az = Math.sin(base + off);
+          if (!canWalk(s.x, s.z, s.x + ax * 1.5, s.z + az * 1.5, s.y)) continue;
+          this.steer(cmd, ax, az);
+          cmd.b &= ~(BTN.CROUCH | BTN.WALK);
+          break;
+        }
+        return;
+      }
+      const mv = this.moveDir(cmd);
+      if (mv && fireReaches(c, [s.x + mv[0] * 1.1, s.y, s.z + mv[1] * 1.1], f.r + 0.25)) cmd.b &= ~MOVE_KEYS;
+    }
+  }
+
   // ---------------------------------------------------------------- 投掷物
 
   private considerThrow(me: BotSelf, w: BotWorld, target: BotSeen | null, board: TeamBoard) {
@@ -841,7 +940,8 @@ export class BotBrain {
     if (this.plan || t < this.nextNadeAt || w.phase === 'freeze' || solveTick === t) return;
     if ((t + me.id * 5) % 10 !== 0) return;
     const he = s.inv[SLOT_HE] === HE, fl = s.inv[SLOT_FLASH] === FLASH, sm = s.inv[SLOT_SMOKE] === SMOKE;
-    if (!he && !fl && !sm) return;
+    const inc = s.inv[SLOT_FIRE] === INCENDIARY;
+    if (!he && !fl && !sm && !inc) return;
     const tryPlan = (type: number, tgt: Vec3): boolean => {
       solveTick = t;
       const sol = solveThrow(s, type, tgt);
@@ -876,6 +976,9 @@ export class BotBrain {
           if (tryPlan(FLASH, [p[0], p[1] + 1.5, p[2]])) board.flashAt = t;
         } else if (he && r < 0.85) {
           tryPlan(HE, [p[0], p[1] + 0.8, p[2]]);
+        } else if (inc && r < 0.97) {
+          // 用火把他从掩体后面逼出来
+          tryPlan(INCENDIARY, [p[0], p[1] + 0.1, p[2]]);
         } else if (sm && this.holding && t - board.smokeAt > 300) {
           if (tryPlan(SMOKE, [p[0], p[1] + 0.2, p[2]])) board.smokeAt = t;
         }
@@ -885,8 +988,22 @@ export class BotBrain {
 
     if (w.mode !== 'bomb' || w.phase !== 'live') return;
     if (s.side === SIDE_ATTACK) {
+      if (w.bomb) {
+        // ---- 下包之后：队友报了有人摸到炸弹旁边，往炸弹上扔燃烧弹，让他拆不成 ----
+        const b = w.bomb;
+        const d = Math.hypot(b.x - s.x, b.z - s.z);
+        if (!inc || this.fireTried || d < FIRE_R + 3.5 || d > 24) return;
+        if (w.fires.some((f) => Math.hypot(f.x - b.x, f.z - b.z) < f.r)) return;
+        for (const sp of board.spots.values()) {
+          if (t - sp.tick > 90 || Math.hypot(sp.x - b.x, sp.z - b.z) > 5 || Math.abs(sp.y - b.y) > 1.5) continue;
+          this.fireTried = true;
+          tryPlan(INCENDIARY, [b.x, b.y + 0.1, b.z]);
+          break;
+        }
+        return;
+      }
       // ---- 进攻方进点：先封烟挡住回防路线，再往点里扔闪光弹 ----
-      if (w.bomb || s.inv[SLOT_BOMB] === BOMB) return;
+      if (s.inv[SLOT_BOMB] === BOMB) return;
       const k = Math.min(w.attackSite, MAP.bombSites.length - 1);
       const mark = MAP.bombSites[k].mark;
       const d = Math.hypot(mark[0] - s.x, mark[1] - s.z);
@@ -936,8 +1053,8 @@ export class BotBrain {
         const at: Vec3 = [b.x, b.y + 1.6, b.z];
         if (!this.wouldFlashMates(me, w, at) && tryPlan(FLASH, at)) board.flashAt = t;
       }
-    } else if (sm && this.holding && this.goalKind.startsWith('hold') && this.entrySmokeTries < 2 && t - board.smokeAt > 600) {
-      // ---- 防守方守点：队友报了两个以上的敌人正压过来，往他们要走的口子封一颗烟拖时间 ----
+    } else if ((sm || inc) && this.holding && this.goalKind.startsWith('hold') && this.entrySmokeTries < 2 && t - board.smokeAt > 600) {
+      // ---- 防守方守点：队友报了两个以上的敌人正压过来，往他们要走的口子扔燃烧弹 / 封烟拖时间 ----
       const k = Number(this.goalKind.slice(4));
       const mark = MAP.bombSites[k]?.mark;
       if (!mark) return;
@@ -962,7 +1079,8 @@ export class BotBrain {
       if (!choke) return;
       this.entrySmokeTries++;
       const chokeY = groundAt(choke[0], choke[1], choke[2]);
-      if (tryPlan(SMOKE, [choke[0], (Number.isNaN(chokeY) ? choke[2] ?? 0 : chokeY) + 0.2, choke[1]])) {
+      // 有燃烧弹先用燃烧弹：火比烟更能挡人
+      if (tryPlan(inc ? INCENDIARY : SMOKE, [choke[0], (Number.isNaN(chokeY) ? choke[2] ?? 0 : chokeY) + 0.2, choke[1]])) {
         board.smokeAt = t;
         this.entrySmokeTries = 9;
       }

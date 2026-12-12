@@ -344,7 +344,98 @@ kbd {
 }
 #menu #room .stepper button:disabled { opacity: .3; }
 #room .room-hint { margin: 8px 0 0; font-size: 12px; opacity: .55; }
+#room .room-head-ai { margin-top: 14px; }
+#room-ai-desc { font-size: 12px; opacity: .6; }
+#room .room-ais { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 6px; }
+#menu #room .room-ai {
+  margin: 0; padding: 8px 4px; font-size: 14px; background: rgba(255,255,255,.06); border: 2px solid rgba(255,255,255,.12);
+}
+#menu #room .room-ai.on { border-color: #f97316; background: rgba(249,115,22,.16); }
+#menu #room .room-ai:disabled { cursor: default; opacity: .45; }
+#menu #room .room-ai.on:disabled { opacity: .85; }
 @media (max-width: 420px) {
   #room .room-teams { flex-direction: column; align-items: stretch; }
   #room .vs { text-align: center; }
 }
+
+/* ---------------------------------------------------------------- 伤害报告 / MVP / 总积分面板 / 燃烧 */
+#burn-flash {
+  position: absolute; inset: 0; opacity: 0; transition: opacity .7s; pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 40%, rgba(255,120,20,.5) 100%);
+}
+#burn-flash.show { opacity: 1; transition: none; }
+
+#banner .mvp { font-size: 15px; font-weight: 700; color: #ffd166; margin-top: 6px; }
+#banner .mvp:empty { display: none; }
+.kf .as { font-size: 12px; opacity: .85; margin-left: -4px; }
+
+/* 计分板多了积分、助攻、MVP 三列：放宽一点，数字列收窄 */
+#scoreboard { width: min(1000px, 95vw); }
+#scoreboard td.n, #scoreboard th.n { width: 44px; }
+
+#dmgreport {
+  position: absolute; left: 50%; bottom: 66px; transform: translateX(-50%);
+  width: min(520px, 92vw); display: none;
+  background: rgba(10,12,16,.82); border-radius: 8px; border-top: 2px solid #ff6b6b; padding: 10px 14px;
+  font-size: 13px; text-shadow: 0 1px 2px #000;
+}
+#dmgreport.on { display: block; }
+#dmgreport .dr-title { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
+#dmgreport .dr-none { opacity: .6; }
+#dmgreport table { width: 100%; border-collapse: collapse; }
+#dmgreport th { text-align: left; font-weight: 600; opacity: .55; font-size: 11px; padding: 2px 4px; }
+#dmgreport td { padding: 3px 4px; border-top: 1px solid rgba(255,255,255,.07); font-weight: 600; }
+#dmgreport .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#dmgreport td.give { color: #9be29b; }
+#dmgreport td.take { color: #ff8f8f; }
+#dmgreport td.zero { opacity: .4; font-weight: 400; }
+#dmgreport tr.killer td { background: rgba(255,90,90,.12); }
+#dmgreport .tag { margin-left: 6px; font-size: 10px; font-weight: 700; background: #c0392b; color: #fff; border-radius: 3px; padding: 0 4px; }
+
+#results {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.55);
+}
+#results .rs-panel {
+  width: min(900px, 94vw); max-height: 92vh; display: flex; flex-direction: column;
+  background: rgba(12,14,19,.95); border: 1px solid rgba(255,255,255,.08); border-radius: 14px;
+  padding: 20px 26px 14px; box-shadow: 0 20px 60px rgba(0,0,0,.6); text-align: center;
+}
+#results h1 { margin: 0; font-size: 34px; letter-spacing: 2px; text-shadow: 0 2px 8px #000; }
+#results .rs-sub { font-size: 14px; opacity: .7; margin: 2px 0 14px; }
+#results .rs-podium { display: flex; justify-content: center; align-items: flex-end; gap: 12px; margin-bottom: 14px; }
+#results .rs-card {
+  flex: 1 1 0; max-width: 220px; padding: 10px 10px 12px; border-radius: 10px;
+  background: rgba(255,255,255,.05); border-top: 3px solid var(--medal); --medal: #888;
+}
+#results .rs-card.r1 { --medal: #f5c542; order: 2; padding-top: 16px; padding-bottom: 18px; background: rgba(245,197,66,.1); }
+#results .rs-card.r2 { --medal: #c9d1d9; order: 1; }
+#results .rs-card.r3 { --medal: #cd8a4b; order: 3; }
+#results .rs-card.me { outline: 2px solid rgba(255,255,255,.35); }
+#results .rs-rank { font-size: 12px; font-weight: 700; color: var(--medal); letter-spacing: 1px; }
+#results .rs-title { font-size: 26px; font-weight: 900; color: var(--medal); letter-spacing: 6px; margin: 2px -6px 4px 0; text-shadow: 0 2px 6px #000; }
+#results .rs-card.r1 .rs-title { font-size: 34px; }
+#results .rs-name { font-size: 16px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#results .rs-score { font-size: 30px; font-weight: 800; line-height: 1.1; margin-top: 4px; font-variant-numeric: tabular-nums; }
+#results .rs-unit { font-size: 11px; opacity: .6; margin-top: -2px; }
+#results .rs-kda { font-size: 12px; opacity: .75; margin-top: 4px; }
+#results .rs-table { overflow-y: auto; min-height: 0; }
+#results table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+#results th { font-weight: 600; opacity: .55; font-size: 11px; padding: 4px 6px; position: sticky; top: 0; background: #0c0e13; }
+#results td { padding: 4px 6px; border-top: 1px solid rgba(255,255,255,.06); font-weight: 600; white-space: nowrap; }
+#results .n { text-align: right; font-variant-numeric: tabular-nums; }
+#results td.sc { font-weight: 800; }
+#results tr.me td { background: rgba(255,255,255,.08); }
+#results .badge {
+  margin-left: 8px; font-size: 11px; font-weight: 800; border-radius: 3px; padding: 0 5px; color: #14161b; background: #888;
+}
+#results tr.r1 .badge { background: #f5c542; }
+#results tr.r2 .badge { background: #c9d1d9; }
+#results tr.r3 .badge { background: #cd8a4b; }
+#results .rs-foot { font-size: 11px; opacity: .5; margin-top: 10px; }
+@media (max-width: 560px) {
+  #results .rs-kda, #results .rs-unit { display: none; }
+  #results .rs-title { font-size: 20px; letter-spacing: 3px; }
+  #results .rs-card.r1 .rs-title { font-size: 24px; }
+}
+#results .rs-table { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }

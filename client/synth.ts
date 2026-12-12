@@ -28,7 +28,7 @@ export interface Layers {
   gain: number;
 }
 
-export type GunModel = Exclude<WeaponModel, 'knife' | 'bomb' | 'he' | 'flash' | 'smoke'>;
+export type GunModel = Exclude<WeaponModel, 'knife' | 'bomb' | 'he' | 'flash' | 'smoke' | 'incendiary'>;
 export type BlastKind = 'he' | 'flash' | 'c4';
 export type MechKind =
   | 'magout' | 'magin' | 'charge' | 'dry' | 'draw' | 'shell' | 'bolt' | 'pump' | 'bounce' | 'pin';

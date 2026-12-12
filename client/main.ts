@@ -18,6 +18,9 @@ interface Room {
   map: string;
   maps: { id: string; name: string }[];
   size: [number, number];
+  /** AI 的水平和可选的档位（旧版服务器没有这两项） */
+  ai?: string;
+  ais?: { id: string; name: string; desc: string }[];
   humans: number;
 }
 
@@ -151,6 +154,36 @@ for (const t of [0, 1]) {
   incBtns[t].addEventListener('click', () => changeSize(t, 1));
 }
 
+// ---- AI 水平 ----
+const aisBox = $('room-ais');
+const aiDesc = $('room-ai-desc');
+const aiButtons = new Map<string, HTMLButtonElement>();
+for (const a of room?.ais ?? []) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'room-ai';
+  b.textContent = a.name;
+  b.addEventListener('click', () => {
+    if (locked()) return;
+    settings.ai = a.id;
+    saveSettings(settings);
+    renderRoom();
+  });
+  aisBox.appendChild(b);
+  aiButtons.set(a.id, b);
+}
+// 连不上服务器、拿不到档位列表时，这一栏整个不显示
+if (!aiButtons.size) {
+  aisBox.classList.add('hidden');
+  aiDesc.parentElement?.classList.add('hidden');
+}
+
+/** 界面上显示的 AI 水平：房间锁定时是房间的，否则是自己选的（没选过就用服务器的默认值） */
+function shownAi(): string {
+  if (!locked() && aiButtons.has(settings.ai)) return settings.ai;
+  return room?.ai ?? '';
+}
+
 function pickMap(id: string) {
   if (locked() || leaving) return;
   settings.map = id;
@@ -173,6 +206,13 @@ function renderRoom() {
     decBtns[t].disabled = lk || size[t] <= MIN_SIZE;
     incBtns[t].disabled = lk || size[t] >= MAX_SIZE;
   }
+  const ai = shownAi();
+  for (const [id, b] of aiButtons) {
+    b.classList.toggle('on', id === ai);
+    b.setAttribute('aria-pressed', String(id === ai));
+    b.disabled = lk;
+  }
+  aiDesc.textContent = room?.ais?.find((a) => a.id === ai)?.desc ?? '';
   // 空房间里第一个进去的人在蓝队
   roomYou.hidden = lk;
   roomNote.textContent = lk
@@ -210,7 +250,7 @@ async function join(rejoined: boolean) {
     return;
   }
   try {
-    await game.join(settings.name, locked() ? undefined : { map: MAP.id, size: settings.size ?? undefined });
+    await game.join(settings.name, locked() ? undefined : { map: MAP.id, size: settings.size ?? undefined, ai: shownAi() || undefined });
   } catch (e) {
     status.textContent = (e as Error).message || '连接失败';
     btnJoin.disabled = false;

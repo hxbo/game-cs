@@ -304,7 +304,7 @@ export class Sound {
       this.noiseBurst(this.out(pos, 4), t, 0.18, 0.45, 'bandpass', 700, 3200, 1.4);
       return;
     }
-    if (model === 'bomb' || model === 'he' || model === 'flash' || model === 'smoke') return;
+    if (model === 'bomb' || model === 'he' || model === 'flash' || model === 'smoke' || model === 'incendiary') return;
     // 每一枪音高、音量都略有不同
     const tail = this.layered('gun:' + model, pos, {
       t, gain: 0.94 + Math.random() * 0.12, tail: 0.9, ref: 5, reach: 22,
@@ -592,6 +592,33 @@ export class Sound {
       m.setValueAtTime(this.volume * 0.15, t + 0.05);
       m.linearRampToValueAtTime(this.volume, t + blind + 0.6);
     }
+  }
+
+  /** 燃烧弹烧起来：罐子碎开，「轰」的一声火窜起来 */
+  fireStart(pos: Vec3) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const d = this.out(pos, 7);
+    this.noiseBurst(d, t, 0.06, 0.6, 'highpass', 2600);
+    this.noiseBurst(d, t + 0.02, 0.9, 0.75, 'lowpass', 700, 180);
+    this.noiseBurst(d, t + 0.05, 1.4, 0.3, 'bandpass', 1400, 600, 0.7);
+  }
+
+  /** 火在烧：一小段噼啪声，火还在的时候隔一会儿放一次 */
+  fireCrackle(pos: Vec3, vol = 1) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const d = this.out(pos, 5);
+    this.noiseBurst(d, t, 0.5, 0.2 * vol, 'lowpass', 520, 260);
+    for (let i = 0; i < 3; i++) {
+      this.noiseBurst(d, t + Math.random() * 0.4, 0.03 + Math.random() * 0.03, (0.1 + Math.random() * 0.14) * vol, 'bandpass', 2200 + Math.random() * 2600, 1200, 2.5);
+    }
+  }
+
+  /** 火被烟雾扑灭（或者燃烧弹没烧起来）：「嗤」的一声 */
+  fireOut(pos: Vec3) {
+    if (!this.ctx) return;
+    this.noiseBurst(this.out(pos, 5), this.ctx.currentTime, 0.7, 0.4, 'bandpass', 5200, 1800, 0.8);
   }
 
   /** 烟雾弹起烟：「噗」的一声加持续的嘶嘶声 */

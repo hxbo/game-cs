@@ -3,7 +3,7 @@
 import { TICK_DT } from './constants';
 import { MAP, type Vec3 } from './map';
 import { raycastWorld, sweepAxis } from './physics';
-import { SMOKE } from './weapons';
+import { INCENDIARY, SMOKE } from './weapons';
 
 export const NADE = {
   /** 比玩家的重力小，抛物线更平、更好控制落点 */
@@ -20,10 +20,16 @@ export const NADE = {
   smokeMax: 300,
   /** 烟雾持续时间（tick） */
   smokeTicks: 18 * 60,
+  /** 燃烧弹：一落地就烧起来；一直没落地的话到这个时间在半空爆开（离地太高就烧不起来） */
+  fireMax: 150,
+  /** 火焰持续时间（tick） */
+  fireTicks: 7 * 60,
+  /** 火里的人每隔多少 tick 受一次伤害 */
+  fireEvery: 12,
 } as const;
 
 export interface Nade {
-  /** 武器 id（HE / FLASH / SMOKE） */
+  /** 武器 id（HE / FLASH / SMOKE / INCENDIARY） */
   type: number;
   x: number; y: number; z: number;
   vx: number; vy: number; vz: number;
@@ -31,10 +37,12 @@ export interface Nade {
   age: number;
   /** 已经停稳 */
   rest: boolean;
+  /** 已经碰到过地面（或者别的朝上的面）：燃烧弹这时候就烧起来 */
+  landed: boolean;
 }
 
 export function createNade(type: number, o: Vec3, v: Vec3): Nade {
-  return { type, x: o[0], y: o[1], z: o[2], vx: v[0], vy: v[1], vz: v[2], age: 0, rest: false };
+  return { type, x: o[0], y: o[1], z: o[2], vx: v[0], vy: v[1], vz: v[2], age: 0, rest: false, landed: false };
 }
 
 const bmin = [0, 0, 0];
@@ -59,6 +67,7 @@ export function stepNade(n: Nade): number {
     if (got === want) continue;
     const speed = Math.abs(vel);
     if (axis === 1) {
+      if (vel < 0) n.landed = true;
       if (vel < 0 && speed < 1.6) {
         // 落地后弹不起来了：贴着地面滚
         n.vy = 0;
@@ -89,6 +98,7 @@ export function stepNade(n: Nade): number {
 /** 是否该引爆了 */
 export function nadeDone(n: Nade): boolean {
   if (n.type === SMOKE) return (n.age >= NADE.smokeMin && n.rest) || n.age >= NADE.smokeMax;
+  if (n.type === INCENDIARY) return n.landed || n.age >= NADE.fireMax;
   return n.age >= NADE.fuse;
 }
 
@@ -98,6 +108,24 @@ export function blockedByWorld(a: Vec3, b: Vec3): boolean {
   const len = Math.hypot(dx, dy, dz);
   if (len < 1e-6) return false;
   return raycastWorld(MAP.boxes, a, [dx / len, dy / len, dz / len], len - 0.02) !== null;
+}
+
+/**
+ * 燃烧弹的火烧不烧得到脚底在 p 的人（或者地面上的点 p）：火是地面上一个半径 r 的圆，
+ * 只烧同一层的（桥下的火烧不到桥上的人），而且不会穿墙。fire 是火焰中心在地面上的位置。
+ */
+export function fireReaches(fire: Vec3, p: Vec3, r: number): boolean {
+  const dx = p[0] - fire[0], dz = p[2] - fire[2];
+  if (dx * dx + dz * dz > r * r || Math.abs(p[1] - fire[1]) > 1.3) return false;
+  return !blockedByWorld([fire[0], fire[1] + 0.45, fire[2]], [p[0], p[1] + 0.45, p[2]]);
+}
+
+/**
+ * 燃烧弹在 p 处爆开时，火焰中心落在哪：正下方 2.5 米以内的地面。离地太高返回 null（烧不起来）。
+ */
+export function fireGround(p: Vec3): Vec3 | null {
+  const hit = raycastWorld(MAP.boxes, [p[0], p[1] + 0.05, p[2]], [0, -1, 0], 2.55);
+  return hit ? [p[0], p[1] + 0.05 - hit.t, p[2]] : null;
 }
 
 /** 线段 a-b 在球（圆心 c，半径 r）里穿过的长度：视线穿过烟雾多深 */

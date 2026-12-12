@@ -5,14 +5,14 @@ export type WeaponKind = 'rifle' | 'smg' | 'shotgun' | 'sniper' | 'pistol' | 'kn
 /** 外观与音效用的模型类型 */
 export type WeaponModel =
   | 'rifle' | 'carbine' | 'smg' | 'shotgun' | 'sniper' | 'pistol' | 'deagle' | 'knife' | 'bomb'
-  | 'he' | 'flash' | 'smoke';
+  | 'he' | 'flash' | 'smoke' | 'incendiary';
 
 export interface WeaponDef {
   name: string;
   kind: WeaponKind;
   model: WeaponModel;
-  /** 装备栏位：0 主武器，1 副武器，2 近战，3 炸弹，4 高爆手雷，5 闪光弹，6 烟雾弹 */
-  slot: 0 | 1 | 2 | 3 | 4 | 5 | 6;
+  /** 装备栏位：0 主武器，1 副武器，2 近战，3 炸弹，4 高爆手雷，5 闪光弹，6 烟雾弹，7 燃烧弹 */
+  slot: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
   price: number;
   killReward: number;
   damage: number;
@@ -117,11 +117,12 @@ export const BOMB = 8;
 export const HE = 9;
 export const FLASH = 10;
 export const SMOKE = 11;
+export const INCENDIARY = 12;
 /** 武器栏位数 */
-export const SLOTS = 7;
+export const SLOTS = 8;
 export const SLOT_BOMB = 3;
 /** 投掷物栏位（按 4 键在它们之间循环） */
-export const GRENADE_SLOTS = [4, 5, 6] as const;
+export const GRENADE_SLOTS = [4, 5, 6, 7] as const;
 
 export const WEAPONS: WeaponDef[] = [
   {
@@ -204,6 +205,11 @@ export const WEAPONS: WeaponDef[] = [
     ...grenade, name: '烟雾弹', model: 'smoke', slot: 6, price: 300, killReward: 0,
     damage: 0, mag: 1, range: 4.2, armorPen: 1,
   },
+  {
+    // 落地就烧起来：damage 为站在火里每秒受到的伤害（不受护甲影响），range 为火焰的半径
+    ...grenade, name: '燃烧弹', model: 'incendiary', slot: 7, price: 500, killReward: 300,
+    damage: 40, mag: 1, range: 3.2, armorPen: 1,
+  },
 ];
 
 export type ShopItem =
@@ -225,7 +231,7 @@ export const SHOP: ShopItem[] = [
   { kind: 'kevlar', price: 650, name: '防弹衣', cat: '装备' },
   { kind: 'helmet', price: 1000, name: '防弹衣 + 头盔', cat: '装备' },
   { kind: 'kit', price: 400, name: '拆弹器', cat: '装备' },
-  ...[HE, FLASH, SMOKE].map((i): ShopItem => ({
+  ...[HE, FLASH, SMOKE, INCENDIARY].map((i): ShopItem => ({
     kind: 'grenade', weapon: i, price: WEAPONS[i].price, name: WEAPONS[i].name, cat: '投掷物',
   })),
 ];

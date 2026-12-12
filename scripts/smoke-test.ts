@@ -1,12 +1,12 @@
 // 冒烟测试：
 //   npx tsx scripts/smoke-test.ts                       只跑进程内测试
-//   npx tsx scripts/smoke-test.ts ws://localhost:3000/ws  另外连接正在运行的服务器测试
+//   npx tsx scripts/smoke-test.ts ws://localhost:37650/ws  另外连接正在运行的服务器测试
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import {
   BOMB_TICKS, BOMB_WIN_REWARD, BTN, DEFUSE_KIT_TICKS, DEFUSE_REWARD, FREEZE_TICKS, HALF_ROUNDS, LOSS_BASE, LOSS_STEP,
   MATCH_COUNTDOWN_TICKS, MATCH_OVER_TICKS, MAX_MONEY, PLANT_LOSS_BONUS, PLANT_REWARD, PLANT_TICKS,
-  ROUND_END_TICKS, ROUNDS_TO_WIN, SIDE_ATTACK, SIDE_DEFEND, START_MONEY, WIN_REWARD,
+  RANK_TITLES, ROUND_END_TICKS, ROUNDS_TO_WIN, SCORE, SIDE_ATTACK, SIDE_DEFEND, START_MONEY, WIN_REWARD,
 } from '../shared/constants';
 import { MAP, bombSiteAt, setMap } from '../shared/map';
 import { ZONE_BODY, ZONE_HEAD, ZONE_LEGS, overlapsAny, raycastPlayer, sweepAxis } from '../shared/physics';
@@ -14,9 +14,9 @@ import {
   MOVE_ACCURATE, VIEW_RECOIL_TRACK, computeSpread, copyPlayerState, createPlayerState, giveWeapon, stepPlayer,
   type InputCmd, type PlayerState, type SimEvent,
 } from '../shared/sim';
-import { BOMB, DEFAULT_PISTOL, FLASH, HE, KNIFE, SHOP, SHOP_KIT, SMOKE, WEAPONS } from '../shared/weapons';
+import { BOMB, DEFAULT_PISTOL, FLASH, HE, INCENDIARY, KNIFE, SHOP, SHOP_KIT, SLOTS, SMOKE, WEAPONS } from '../shared/weapons';
 import {
-  NADE, blockedByWorld, createNade, flashDuration, heDamage, nadeDone, segmentInSphere, stepNade,
+  NADE, blockedByWorld, createNade, fireGround, fireReaches, flashDuration, heDamage, nadeDone, segmentInSphere, stepNade,
 } from '../shared/grenade';
 import { Game } from '../server/game';
 import { BotBrain, newBoard, setBotDifficulty, solveThrow } from '../server/bots';
@@ -749,6 +749,220 @@ function grenadeTests() {
 }
 
 // ------------------------------------------------------------ 7. AI 队员
+// ------------------------------------------------------------ 燃烧弹
+function fireTests() {
+  console.log('燃烧弹');
+  setMap('depot');
+  const R = WEAPONS[INCENDIARY].range;
+  const last = SHOP[SHOP.length - 1];
+  check('燃烧弹排在武器表和商店的最后面，不打乱已有的编号', INCENDIARY === WEAPONS.length - 1 && SLOTS === 8 && WEAPONS[INCENDIARY].slot === 7 &&
+    last.kind === 'grenade' && last.weapon === INCENDIARY && SHOP[SHOP_KIT].kind === 'kit' && SHOP[10].kind === 'grenade' && SHOP[10].weapon === HE);
+  const s = createPlayerState(spawn0, 0, 5000);
+  s.canBuy = true;
+  const buy = () => { const ev: SimEvent[] = []; stepPlayer(s, { ...idle, buy: SHOP.length - 1 }, 1, ev); return ev; };
+  buy();
+  const again = buy();
+  check('能买燃烧弹，最多带 1 颗，占第 8 个栏位', s.inv[7] === INCENDIARY && s.ammo[7] === 1 && s.money === 5000 - WEAPONS[INCENDIARY].price &&
+    again.some((e) => e.type === 'buyfail'), `$${s.money}`);
+
+  // 飞行：一碰到地面就算引爆；一直不落地的在半空爆开，离地太高烧不起来
+  const n = createNade(INCENDIARY, [0, 1.5, 20], [4, 2, 0]);
+  let t = 0;
+  while (!nadeDone(n) && t < 400) { stepNade(n); t++; }
+  const g0 = fireGround([n.x, n.y, n.z]);
+  check('燃烧弹一落地就烧起来，不等停稳', n.landed && !n.rest && t < 60 && !!g0 && Math.abs(g0[1]) < 1e-6, `${t} tick，火在 y=${g0?.[1].toFixed(3)}`);
+  const up = createNade(INCENDIARY, [0, 1.5, 20], [0, 30, 0]);
+  t = 0;
+  while (!nadeDone(up) && t < 400) { stepNade(up); t++; }
+  check('一直没落地的到时间在半空爆开，离地太高就烧不起来', !up.landed && t === NADE.fireMax && fireGround([up.x, up.y, up.z]) === null, `高度 ${up.y.toFixed(0)} 米`);
+  check('火是地面上的一个圆：圈里烧得到，圈外烧不到', fireReaches([0, 0, 20], [2, 0, 20], R) && !fireReaches([0, 0, 20], [R + 0.5, 0, 20], R));
+  check('火不穿墙，也烧不到别的楼层', !fireReaches([0, 0, -12], [0, 0, -9], R) && !fireReaches([0, 0, 20], [1, 2, 20], R) && fireReaches([0, 0, 20], [1, 0.8, 20], R));
+
+  // 服务器：烧敌人和自己、不烧队友；烟雾能扑灭；烧死算击杀
+  const g = new Game('elim') as any;
+  const ws = [new FakeWs(), new FakeWs(), new FakeWs()];
+  ws.forEach((x) => g.addConnection(x));
+  ws[0].msg({ t: 'join', name: 'A' });
+  ws[1].msg({ t: 'join', name: 'B' });
+  ws[2].msg({ t: 'join', name: 'C' });
+  const [A, B, C] = [1, 2, 3].map((id) => g.clients.get(id));
+  steps(g, MATCH_COUNTDOWN_TICKS + FREEZE_TICKS + 3);
+  const mate = [B, C].find((c) => c.team === A.team)!, foe = [B, C].find((c) => c.team !== A.team)!;
+  foe.state.armor = 100;
+  place(A, -30, 10, 0);
+  place(mate, -28, 20, 0);
+  place(foe, -26, 20, 0);
+  g.spawnNade(A, INCENDIARY, [-27, 1, 20], [0, 0, 0]);
+  steps(g, 30);
+  const det = ws[0].of('det').pop();
+  check('落地后地上出现一团火，客户端也收到了', g.fires.length === 1 && g.roundMsg().fi.length === 1 && det?.k === INCENDIARY && det?.ok === 1 && Math.abs(det.p[1]) < 0.01);
+  steps(g, 60);
+  const perSec = WEAPONS[INCENDIARY].damage;
+  check('火每秒烧敌人约 40 血，护甲挡不住', foe.hp <= 100 - perSec + 8 && foe.hp >= 100 - perSec * 1.6 && foe.state.armor === 100, `hp=${foe.hp}`);
+  check('火不烧队友', mate.hp === 100);
+  check('烧到的伤害记在扔的人头上', A.dmg === 100 - foe.hp && ws[0].of('hit').length > 0, `${A.dmg}`);
+  place(foe, -26, 29, 0);
+  place(A, -27, 20.5, 0);
+  steps(g, 30);
+  check('自己扔的火也烧自己', A.hp < 100 && ws[0].of('hurt').some((m: any) => m.f === 1), `hp=${A.hp}`);
+  place(A, -30, 10, 0);
+  steps(g, NADE.fireTicks);
+  check(`火烧 ${NADE.fireTicks / 60} 秒后自己熄灭`, g.fires.length === 0 && g.roundMsg().fi.length === 0);
+
+  g.spawnNade(A, INCENDIARY, [-27, 1, 0], [0, 0, 0]);
+  steps(g, 30);
+  g.spawnNade(A, SMOKE, [-27, 0.5, 0.5], [0, 0, 0]);
+  steps(g, NADE.smokeMin + 5);
+  check('烟雾弹能把火扑灭', g.fires.length === 0 && g.smokes.length === 1 && ws[1].of('fo').length === 1);
+  g.spawnNade(A, INCENDIARY, [-27, 1, 0], [0, 0, 0]);
+  steps(g, 30);
+  check('落在烟雾里的燃烧弹烧不起来', g.fires.length === 0 && ws[0].of('det').pop()?.ok === 0);
+
+  foe.hp = 6;
+  place(foe, -27, -10, 0);
+  g.spawnNade(A, INCENDIARY, [-27, 1, -10.5], [0, 0, 0]);
+  steps(g, 60);
+  check('被火烧死算扔的人击杀', !foe.alive && A.kills === 1 && ws[2].of('k').some((m: any) => m.w === INCENDIARY && m.k === A.id && m.v === foe.id));
+
+  // AI：站在敌人的火里会马上跑出去；算好角度把燃烧弹扔到目标脚下，而且不烧到自己
+  {
+    const brain = new BotBrain();
+    const st = createPlayerState({ x: -27, y: 0, z: 0.5, yaw: 0 }, 0, 800);
+    const world: any = {
+      tick: 1000, phase: 'live', mode: 'elim', liveFor: 600, bomb: null, bombDrop: null, attackSite: 0,
+      smokes: [], nades: [], players: [], boards: [newBoard(), newBoard()],
+      fires: [{ x: -27, y: 0, z: 0, r: R, team: 1, owner: 99, until: 1e9 }],
+    };
+    let out = -1;
+    for (let i = 0; i < 120 && out < 0; i++) {
+      const c = brain.think({ id: 1, team: 0, rank: 0, life: 1, hp: 100, state: st, blind: false }, world);
+      stepPlayer(st, { ...idle, seq: i + 1, b: c.b, yaw: c.yaw, pitch: c.pitch, w: c.w }, 1, null);
+      world.tick++;
+      if (!fireReaches([-27, 0, 0], [st.x, st.y, st.z], R)) out = i;
+    }
+    check('AI 站在火里会马上跑出去', out >= 0 && out < 75, `${(out / 60).toFixed(1)} 秒`);
+    // 往火的方向走：到了火边就停下，不往里闯
+    const walker = new BotBrain();
+    const sw = createPlayerState({ x: -27, y: 0, z: 9, yaw: 0 }, 0, 800);
+    (walker as any).life = 1;
+    let entered = false;
+    for (let i = 0; i < 150; i++) {
+      walker.think({ id: 2, team: 0, rank: 0, life: 1, hp: 100, state: sw, blind: false }, world);
+      // 不管它想去哪，硬按着往北（火的方向）走，看 avoidFire 拦不拦得住
+      const cmd: any = { b: BTN.FWD, yaw: 0, pitch: 0, w: sw.slot, buy: -1 };
+      (walker as any).aimYaw = 0;
+      (walker as any).avoidFire({ id: 2, team: 0, rank: 0, life: 1, hp: 100, state: sw, blind: false }, world, cmd);
+      stepPlayer(sw, { ...idle, seq: i + 1, b: cmd.b, yaw: 0, pitch: 0, w: sw.slot }, 1, null);
+      if (fireReaches([-27, 0, 0], [sw.x, sw.y, sw.z], R)) entered = true;
+    }
+    check('AI 走到火边会停下，不往火里闯', !entered && sw.z < 6 && sw.z > R, `停在离火焰中心 ${sw.z.toFixed(1)} 米`);
+    const mine = { ...world, fires: [{ x: -27, y: 0, z: 0, r: R, team: 0, owner: 99, until: 1e9 }] };
+    check('队友扔的火不用躲', !(brain as any).inFire({ id: 1, team: 0, state: createPlayerState({ x: -27, y: 0, z: 1, yaw: 0 }, 0, 800) }, mine) &&
+      (brain as any).inFire({ id: 99, team: 0, state: createPlayerState({ x: -27, y: 0, z: 1, yaw: 0 }, 0, 800) }, mine));
+
+    const b = createPlayerState({ x: -28, y: 0, z: 0, yaw: 0 }, 0, 800);
+    giveWeapon(b, INCENDIARY);
+    const tgt: [number, number, number] = [-28, 0.1, 14];
+    const sol = solveThrow(b, INCENDIARY, tgt);
+    let off = -1, self = -1;
+    if (sol) {
+      const ev: SimEvent[] = [];
+      const cmd = { ...idle, w: 7, yaw: sol.yaw, pitch: sol.pitch };
+      for (let i = 0; i < WEAPONS[INCENDIARY].deployTicks + 2; i++) stepPlayer(b, cmd, 1, ev);
+      for (let i = 0; i < 4; i++) stepPlayer(b, { ...cmd, b: sol.btn }, 1, ev);
+      stepPlayer(b, cmd, 1, ev);
+      const th = ev.find((e) => e.type === 'throw');
+      if (th?.type === 'throw') {
+        const nd = createNade(INCENDIARY, th.o, th.v);
+        for (let i = 0; i < 400 && !nadeDone(nd); i++) stepNade(nd);
+        off = Math.hypot(nd.x - tgt[0], nd.z - tgt[2]);
+        self = Math.hypot(nd.x - b.x, nd.z - b.z);
+      }
+    }
+    check('AI 能把燃烧弹扔到 14 米外的目标脚下', off >= 0 && off < 2.2 && self > R + 2, `偏差 ${off.toFixed(1)} 米`);
+    check('太近（会烧到自己）的目标不扔燃烧弹', solveThrow(createPlayerState({ x: -28, y: 0, z: 0, yaw: 0 }, 0, 800), INCENDIARY, [-28, 0.1, 4]) === null);
+  }
+  ws.forEach((x) => x.close());
+  g.step();
+}
+
+// ------------------------------------------------------------ 伤害报告、助攻、MVP、总积分
+function statsTests() {
+  console.log('伤害报告、MVP 和总积分');
+  setMap('depot');
+  const g = new Game('elim') as any;
+  const ws = [new FakeWs(), new FakeWs(), new FakeWs()];
+  ws.forEach((x) => g.addConnection(x));
+  ws[0].msg({ t: 'join', name: 'A' });
+  ws[1].msg({ t: 'join', name: 'B' });
+  ws[2].msg({ t: 'join', name: 'C' });
+  const [A, B, C] = [1, 2, 3].map((id) => g.clients.get(id));
+  // A、C 一队，B 是对面
+  check('三个人：A 和 C 一队，B 在对面', A.team === C.team && B.team !== A.team);
+  const drive = [0, 1, 2].map((i) => driver(g, ws[i], i + 1));
+  const E = -Math.PI / 2;
+  /** 一回合：A 先打 B 两枪（不打死），C 把 B 打死 */
+  const playRound = () => {
+    place(A, -16, -13, E);
+    place(C, -15, -13, E);
+    place(B, -6, -13, Math.PI / 2);
+    steps(g, 3);
+    shoot(drive[0], A, E, -0.05);
+    shoot(drive[0], A, E, -0.05);
+    const afterA = B.hp;
+    let n = 0;
+    while (B.alive && n++ < 10) shoot(drive[2], C, E, -0.05);
+    return afterA;
+  };
+  steps(g, MATCH_COUNTDOWN_TICKS + FREEZE_TICKS + 3);
+  const afterA = playRound();
+  const byA = 100 - afterA;
+  check('A 打了 B 两枪，够算助攻', byA >= 40 && byA < 100, `${byA} 伤害`);
+  const dead = ws[1].of('dr').pop();
+  const rowA = dead?.rows.find((r: any[]) => r[0] === A.id), rowC = dead?.rows.find((r: any[]) => r[0] === C.id);
+  check('阵亡的人收到伤害报告：谁杀的、每个敌人各打了他多少', !!dead && dead.dead === 1 && dead.k === C.id && dead.w === DEFAULT_PISTOL &&
+    rowA?.[1] === 'A' && rowA?.[4] === byA && rowA?.[5] === 2 && rowC?.[4] === 100 - byA && rowC?.[2] === 0 && rowC?.[6] === 100,
+  JSON.stringify(dead?.rows));
+  check('报告按「他打我多少」从多到少排', dead.rows[0][4] >= dead.rows[1][4]);
+  const kmsg = ws[0].of('k').pop();
+  check('击杀消息带上助攻的人，A 记一次助攻、C 记一次击杀', kmsg?.k === C.id && kmsg?.a === A.id && A.assists === 1 && C.kills === 1 && C.assists === 0);
+  const alive = ws[0].of('dr').pop();
+  check('活到回合结束的人也收到自己的报告', !!alive && alive.dead === 0 && alive.rows.length === 1 && alive.rows[0][0] === B.id && alive.rows[0][2] === byA && alive.rows[0][3] === 2 && alive.rows[0][6] === 0);
+  const end = g.roundMsg();
+  check('回合 MVP 是获胜方击杀最多的人', g.phase === 'end' && end.mvp?.[0] === C.id && end.mvp?.[1] === 'C' && /1 次击杀/.test(end.mvp?.[2]) && C.mvps === 1 && A.mvps === 0, JSON.stringify(end.mvp));
+  const score = (c: any) => g.scoreOf(c);
+  check('积分：击杀 2 分、助攻 1 分、MVP 1 分', score(C) === SCORE.kill + SCORE.mvp && score(A) === SCORE.assist && score(B) === 0, `C ${score(C)} A ${score(A)}`);
+  g.sendRoster();
+  const roster = ws[0].of('r').pop().p;
+  const rC = roster.find((p: any[]) => p[0] === C.id);
+  check('计分板数据里有助攻、MVP 和积分', rC[7] === 0 && rC[8] === 1 && rC[9] === score(C) && roster.find((p: any[]) => p[0] === A.id)[7] === 1);
+  g.pickMvp(A.team, A, '安放的炸弹成功爆炸');
+  check('靠炸弹赢的回合，安放（拆除）的人直接是 MVP', g.lastMvp[0] === A.id && g.lastMvp[2] === '安放的炸弹成功爆炸' && A.mvps === 1);
+  A.mvps = 0;
+  g.pickMvp(-1, null, '');
+  check('平局不评 MVP', g.lastMvp === null);
+
+  // 再赢一回合就打完整场：进入结算，带着按积分排好的总排名
+  g.score[A.team] = ROUNDS_TO_WIN - 1;
+  steps(g, ROUND_END_TICKS + FREEZE_TICKS + 3);
+  check('新回合开始，上一回合的账本清空', g.phase === 'live' && g.dmgLog.size === 0 && C.rKills === 0 && g.roundMsg().mvp === null);
+  playRound();
+  steps(g, ROUND_END_TICKS + 1);
+  const over = ws[1].of('rs').pop();
+  const st = over?.st as any[][];
+  check('整场打完：进入结算阶段，消息里带着所有人的数据', g.phase === 'over' && over?.ph === 'over' && Array.isArray(st) && st.length === 3);
+  check('总排名按积分从高到低：C、A、B', st[0][0] === C.id && st[1][0] === A.id && st[2][0] === B.id && st[0][3] > st[1][3] && st[1][3] > st[2][3], st.map((p) => `${p[1]}:${p[3]}`).join(' '));
+  check('排名里每个人的击杀、死亡、助攻、伤害、MVP 都对', st[0][4] === 2 && st[0][9] === 2 && st[1][6] === 2 && st[1][8] === byA * 2 && st[2][5] === 2 && st[2][4] === 0,
+    JSON.stringify(st));
+  const say = ws[0].of('c').map((m: any) => m.m).find((m: string) => m.startsWith('本场排名'));
+  check('聊天栏宣布前三名和称号', RANK_TITLES.length === 3 && !!say && say.includes(`「${RANK_TITLES[0]}」C`) && say.includes(`「${RANK_TITLES[1]}」A`) && say.includes(`「${RANK_TITLES[2]}」B`), say);
+  check('结算阶段留够时间看面板', MATCH_OVER_TICKS >= 12 * 60);
+  steps(g, MATCH_OVER_TICKS + 1);
+  check('下一场开始时个人数据清零', g.phase === 'freeze' && C.kills === 0 && C.mvps === 0 && A.assists === 0 && A.dmg === 0 && score(C) === 0 && g.roundMsg().st === undefined);
+  ws.forEach((x) => x.close());
+  g.step();
+}
+
 function botTests() {
   console.log('AI 队员');
   check('寻路网格覆盖了大部分地图', walkableCells() > 10000, `${walkableCells()} 格`);
@@ -788,7 +1002,7 @@ function botTests() {
   {
     const brain = new BotBrain();
     // 固定走通道这条路线（另一条是绕中路从侧门进，14 秒内到不了）
-    brain.think({ id: 1, team: 0, rank: 0, life: 1, hp: 100, state: createPlayerState(spawn0, SIDE_ATTACK, 800), blind: false }, { tick: 0, phase: 'freeze', mode: 'bomb', liveFor: 0, bomb: null, bombDrop: null, attackSite: 0, smokes: [], nades: [], players: [], boards: [newBoard(), newBoard()] });
+    brain.think({ id: 1, team: 0, rank: 0, life: 1, hp: 100, state: createPlayerState(spawn0, SIDE_ATTACK, 800), blind: false }, { tick: 0, phase: 'freeze', mode: 'bomb', liveFor: 0, bomb: null, bombDrop: null, attackSite: 0, smokes: [], fires: [], nades: [], players: [], boards: [newBoard(), newBoard()] });
     (brain as any).route = 0.9;
     const st = createPlayerState({ x: -4, y: 0, z: -19, yaw: -Math.PI / 2 }, SIDE_ATTACK, 800);
     giveWeapon(st, RIFLE);
@@ -796,7 +1010,7 @@ function botTests() {
     giveWeapon(st, FLASH);
     const world: any = {
       tick: 1000, phase: 'live', mode: 'bomb', liveFor: 600, bomb: null, bombDrop: null, attackSite: 0,
-      smokes: [], nades: [], players: [], boards: [newBoard(), newBoard()],
+      smokes: [], fires: [], nades: [], players: [], boards: [newBoard(), newBoard()],
     };
     const ev: SimEvent[] = [];
     const startX = st.x;
@@ -970,7 +1184,7 @@ function desertTests() {
     st.canPlant = true;
     const world: any = {
       tick: 1000, phase: 'live', mode: 'bomb', liveFor: 60, bomb: null, bombDrop: null, attackSite: k,
-      smokes: [], nades: [], players: [], boards: [newBoard(), newBoard()],
+      smokes: [], fires: [], nades: [], players: [], boards: [newBoard(), newBoard()],
     };
     let planted = -1, secs = 0;
     for (let i = 0; i < 60 * 40 && planted < 0; i++) {
@@ -1102,7 +1316,7 @@ function difficultyTests() {
       st.cooldown = 0;
       const world: any = {
         tick: 1000, phase: 'live', mode: 'elim', liveFor: 600, bomb: null, bombDrop: null, attackSite: 0,
-        smokes: [], nades: [], players: [], boards: [newBoard(), newBoard()],
+        smokes: [], fires: [], nades: [], players: [], boards: [newBoard(), newBoard()],
       };
       let hp = 100, t = 60 * 10;
       for (let i = 0; i < 60 * 10 && hp > 0; i++) {
@@ -1125,10 +1339,10 @@ function difficultyTests() {
     }
     return total / n;
   };
-  const hard = ttk('hard'), normal = ttk('normal'), easy = ttk('easy');
+  const hard = ttk('hard'), normal = ttk('normal'), easy = ttk('easy'), rookie = ttk('rookie');
   setBotDifficulty('normal');
-  check('难度越低，AI 打死一个 14 米外站着的人越慢', hard < normal && normal < easy && normal > hard * 1.4,
-    `困难 ${hard.toFixed(2)}s 普通 ${normal.toFixed(2)}s 简单 ${easy.toFixed(2)}s`);
+  check('难度越低，AI 打死一个 14 米外站着的人越慢', hard < normal && normal < easy && easy < rookie && normal > hard * 1.4,
+    `困难 ${hard.toFixed(2)}s 普通 ${normal.toFixed(2)}s 简单 ${easy.toFixed(2)}s 新手 ${rookie.toFixed(2)}s`);
 }
 
 // ------------------------------------------------------------ 9. 真实网络 + 预测一致性
@@ -1215,6 +1429,8 @@ roundTests();
 combatTests();
 bombTests();
 grenadeTests();
+fireTests();
+statsTests();
 botTests();
 difficultyTests();
 desertTests();

@@ -58,6 +58,8 @@ const M = {
   bandYellow: std(0xd9b52c, 0.6, 0),
   bandCyan: std(0x7fd0e6, 0.6, 0),
   bandGreen: std(0x3f7a3a, 0.6, 0),
+  nadeRed: std(0x8f2a1e, 0.6, 0.2),
+  bandOrange: std(0xf08a24, 0.55, 0),
   // 护甲、头盔、拆弹器（商店图片用）
   fabric: std(0x2f3338, 0.92, 0),
   fabricLight: std(0x4a5058, 0.88, 0),
@@ -833,6 +835,18 @@ function buildSmoke(): Built {
   return b;
 }
 
+/** 燃烧弹：暗红色的圆罐，橙色和黄色的色带 */
+function buildIncendiary(): Built {
+  const b = newBuilt([0, 0, 0], [0, 0, 0], [0, 0, 0]);
+  const g = b.group;
+  tube(g, M.nadeRed, 0.027, 0.112, [0, 0, 0], 'y');
+  for (const y of [-0.056, 0.056]) tube(g, M.steelMid, 0.0278, 0.006, [0, y, 0], 'y');
+  tube(g, M.bandOrange, 0.0274, 0.018, [0, 0.028, 0], 'y');
+  tube(g, M.bandYellow, 0.0273, 0.004, [0, -0.026, 0], 'y');
+  fuse(g, 0.059, 0.025);
+  return b;
+}
+
 // ------------------------------------------------------------ 商店图片用的装备模型
 
 export type ItemModel = 'kevlar' | 'helmet' | 'kit';
@@ -899,6 +913,7 @@ function buildModel(model: WeaponModel): Built {
     case 'he': return buildHe();
     case 'flash': return buildFlash();
     case 'smoke': return buildSmoke();
+    case 'incendiary': return buildIncendiary();
     case 'pistol': return buildGlock();
     case 'deagle': return buildDeagle();
     case 'knife': return buildKnife();

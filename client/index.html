@@ -17,12 +17,13 @@
     <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
     <div id="dmg-indicators"></div>
     <div id="damage-flash"></div>
+    <div id="burn-flash"></div>
     <div id="roundbar">
       <div class="side t0"><span class="team">蓝队<em class="role" id="role0"></em></span><span class="num" id="score0">0</span><span class="alive" id="alive0"></span></div>
       <div class="mid"><div id="timer">--:--</div><div id="phase"></div></div>
       <div class="side t1"><span class="alive" id="alive1"></span><span class="num" id="score1">0</span><span class="team">橙队<em class="role" id="role1"></em></span></div>
     </div>
-    <div id="banner"><div class="title"></div><div class="sub"></div></div>
+    <div id="banner"><div class="title"></div><div class="sub"></div><div class="mvp"></div></div>
     <div id="killfeed"></div>
     <div id="bombmark"><b></b><span></span></div>
     <div id="money"><span class="sign">$</span><span id="money-val">0</span><div id="cash-pops"></div></div>
@@ -30,6 +31,7 @@
     <div id="actionhint"></div>
     <div id="buyhint"></div>
     <div id="spectate"></div>
+    <div id="dmgreport"></div>
     <div id="health">
       <span class="icon">✚</span><span id="hp">100</span>
       <span class="armor" id="armor-box"><span class="icon">⛨</span><span id="armor">0</span><span class="helmet" id="helmet">盔</span></span>
@@ -49,6 +51,7 @@
     </div>
     <div id="netinfo"></div>
     <div id="scoreboard" class="hidden"></div>
+    <div id="results" class="hidden"></div>
   </div>
 
   <div id="buymenu" class="hidden">
@@ -86,6 +89,8 @@
             </div>
           </div>
           <p class="room-hint">人数包括真人玩家，不够的由 AI 队员补齐。房间里已经有人时沿用他们的设置。</p>
+          <div class="room-head room-head-ai">AI 水平<span id="room-ai-desc"></span></div>
+          <div class="room-ais" id="room-ais" role="group" aria-label="AI 水平"></div>
         </div>
         <button id="btn-join">进入游戏</button>
       </div>
