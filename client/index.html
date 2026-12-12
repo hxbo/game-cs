@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>方块前线</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23f97316'/%3E%3Crect x='4' y='4' width='8' height='8' fill='%23fff'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="hud" class="hidden">
+    <div id="smokefog"></div>
+    <div id="flashbang"></div>
+    <div id="scope"><i class="h"></i><i class="v"></i></div>
+    <div id="crosshair"><i class="ch t"></i><i class="ch b"></i><i class="ch l"></i><i class="ch r"></i><i class="dot"></i></div>
+    <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+    <div id="dmg-indicators"></div>
+    <div id="damage-flash"></div>
+    <div id="roundbar">
+      <div class="side t0"><span class="team">蓝队<em class="role" id="role0"></em></span><span class="num" id="score0">0</span><span class="alive" id="alive0"></span></div>
+      <div class="mid"><div id="timer">--:--</div><div id="phase"></div></div>
+      <div class="side t1"><span class="alive" id="alive1"></span><span class="num" id="score1">0</span><span class="team">橙队<em class="role" id="role1"></em></span></div>
+    </div>
+    <div id="banner"><div class="title"></div><div class="sub"></div></div>
+    <div id="killfeed"></div>
+    <div id="bombmark"><b></b><span></span></div>
+    <div id="money"><span class="sign">$</span><span id="money-val">0</span><div id="cash-pops"></div></div>
+    <div id="progress"><div class="label"></div><div class="bar"><i></i></div></div>
+    <div id="actionhint"></div>
+    <div id="buyhint"></div>
+    <div id="spectate"></div>
+    <div id="health">
+      <span class="icon">✚</span><span id="hp">100</span>
+      <span class="armor" id="armor-box"><span class="icon">⛨</span><span id="armor">0</span><span class="helmet" id="helmet">盔</span></span>
+      <span class="equip" id="equip"></span>
+    </div>
+    <div id="ammo">
+      <div id="nades"></div>
+      <div id="wname"></div>
+      <div class="count"><span id="mag">30</span><span id="reserve">/ 90</span></div>
+      <div id="reloadbar"><i></i></div>
+    </div>
+    <div id="center-msg"></div>
+    <div id="notice"></div>
+    <div id="chat">
+      <div id="chatlog"></div>
+      <input id="chatinput" maxlength="120" autocomplete="off" spellcheck="false" placeholder="输入消息，回车发送，Esc 取消" />
+    </div>
+    <div id="netinfo"></div>
+    <div id="scoreboard" class="hidden"></div>
+  </div>
+
+  <div id="buymenu" class="hidden">
+    <div class="bm-panel">
+      <div class="bm-head">
+        <h2>购买装备</h2>
+        <span class="bm-time" id="bm-time"></span>
+        <span class="bm-money">$ <b id="bm-money">0</b></span>
+      </div>
+      <div class="bm-grid" id="bm-grid"></div>
+      <div class="bm-foot"><span id="bm-msg"></span><span id="bm-hint"></span></div>
+    </div>
+  </div>
+
+  <div id="menu">
+    <div class="panel">
+      <h1>方块前线</h1>
+      <p class="sub">局域网多人第一人称射击 · 回合制爆破</p>
+
+      <div id="menu-join">
+        <label class="field">昵称<input id="name" maxlength="16" autocomplete="off" spellcheck="false" /></label>
+        <div id="room">
+          <div class="room-head">地图<span id="room-note"></span></div>
+          <div class="room-maps" id="room-maps"></div>
+          <div class="room-head">两队人数</div>
+          <div class="room-teams">
+            <div class="room-team t0">
+              <span class="tname">蓝队<em class="you" id="room-you">你</em></span>
+              <span class="stepper"><button type="button" id="size0-dec" aria-label="蓝队减少一人">−</button><b id="size0">5</b><button type="button" id="size0-inc" aria-label="蓝队增加一人">+</button></span>
+            </div>
+            <span class="vs">VS</span>
+            <div class="room-team t1">
+              <span class="tname">橙队</span>
+              <span class="stepper"><button type="button" id="size1-dec" aria-label="橙队减少一人">−</button><b id="size1">5</b><button type="button" id="size1-inc" aria-label="橙队增加一人">+</button></span>
+            </div>
+          </div>
+          <p class="room-hint">人数包括真人玩家，不够的由 AI 队员补齐。房间里已经有人时沿用他们的设置。</p>
+        </div>
+        <button id="btn-join">进入游戏</button>
+      </div>
+      <div id="menu-pause" class="hidden">
+        <button id="btn-resume">继续游戏</button>
+        <button id="btn-team" class="secondary">切换队伍</button>
+        <button id="btn-leave" class="secondary">离开房间（回到启动界面）</button>
+      </div>
+
+      <div class="settings">
+        <label>鼠标灵敏度 <b id="sens-val"></b><input id="sens" type="range" min="0.3" max="8" step="0.1" /></label>
+        <label>视野 FOV <b id="fov-val"></b><input id="fov" type="range" min="60" max="100" step="1" /></label>
+        <label>音量 <b id="vol-val"></b><input id="vol" type="range" min="0" max="1" step="0.05" /></label>
+      </div>
+
+      <div class="keys">
+        <span><kbd>W A S D</kbd> 移动</span>
+        <span><kbd>空格</kbd> 跳</span>
+        <span><kbd>C</kbd> 蹲</span>
+        <span><kbd>Shift</kbd> 静步</span>
+        <span><kbd>左键</kbd> 开火 / 远投</span>
+        <span><kbd>右键</kbd> 开镜 / 近抛</span>
+        <span><kbd>R</kbd> 换弹</span>
+        <span><kbd>B</kbd> 购买</span>
+        <span><kbd>G</kbd> 丢枪</span>
+        <span><kbd>E</kbd> 拆弹</span>
+        <span><kbd>1 2 3</kbd> 枪和刀</span>
+        <span><kbd>4</kbd> 投掷物</span>
+        <span><kbd>5</kbd> 炸弹</span>
+        <span><kbd>Q</kbd> 上一把</span>
+        <span><kbd>Tab</kbd> 计分板</span>
+        <span><kbd>Enter</kbd> 聊天</span>
+        <span><kbd>Esc</kbd> 菜单</span>
+      </div>
+      <div id="menu-status"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

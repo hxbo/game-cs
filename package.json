@@ -1,0 +1,27 @@
+{
+  "name": "blockfront",
+  "private": true,
+  "version": "0.1.0",
+  "description": "方块前线：浏览器里的局域网多人第一人称射击游戏",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server/index.ts --dev",
+    "build": "vite build",
+    "start": "vite build && tsx server/index.ts",
+    "serve": "tsx server/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx scripts/smoke-test.ts"
+  },
+  "dependencies": {
+    "three": "^0.187.0",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}
