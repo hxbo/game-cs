@@ -244,6 +244,16 @@ export class Effects {
     }
   }
 
+  /** 东西碎了（陶罐）：一把碎片往四周崩开，带一小团灰 */
+  shards(p: Vec3, rgb: [number, number, number], n = 14) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, sp = 1.5 + Math.random() * 3.5;
+      const v = 0.8 + Math.random() * 0.4;
+      this.spawnParticle(p, Math.cos(a) * sp, 1 + Math.random() * 3.5, Math.sin(a) * sp, rgb[0] * v, rgb[1] * v, rgb[2] * v, 0.4 + Math.random() * 0.5, 11);
+    }
+    this.puff(p, 0, 0.4, 0, [rgb[0] * 1.1, rgb[1] * 1.2, rgb[2] * 1.3], 0.15, 0.7, 0.6, 0.6);
+  }
+
   /** 打中人：一团血雾 + 血滴 */
   blood(p: Vec3, amount = 12) {
     this.puff(p, 0, 0.15, 0, [0.5, 0.04, 0.03], 0.1, 0.45 + amount * 0.012, 0.35 + Math.random() * 0.15, 0.8);

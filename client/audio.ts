@@ -594,6 +594,58 @@ export class Sound {
     }
   }
 
+  /** 铜钟被打中：一声悠长的钟响，隔着大半张地图都听得到 */
+  bell(pos: Vec3) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const d = this.out(pos, 34, 6);
+    const f = 523 * (0.985 + Math.random() * 0.03);
+    // 钟的泛音不是整数倍：基音、嗡音和几个越高越短的泛音
+    for (const [mul, vol, dur] of [[0.5, 0.2, 3.6], [1, 0.42, 3.2], [1.19, 0.16, 2.4], [1.56, 0.14, 2], [2.0, 0.2, 1.7], [2.74, 0.1, 1.1], [4.07, 0.07, 0.6]]) {
+      this.tone(d, t, dur, vol, 'sine', f * mul);
+    }
+    this.noiseBurst(d, t, 0.05, 0.5, 'bandpass', 2600, 1800, 1.5);
+  }
+
+  /** 陶罐碎了 */
+  potBreak(pos: Vec3) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const d = this.out(pos, 5);
+    this.noiseBurst(d, t, 0.07, 0.6, 'highpass', 2400);
+    this.noiseBurst(d, t + 0.01, 0.22, 0.35, 'bandpass', 1300, 700, 1.2);
+    for (let i = 0; i < 4; i++) this.tone(d, t + 0.03 + Math.random() * 0.2, 0.05, 0.08, 'triangle', 1500 + Math.random() * 2500);
+  }
+
+  /** 沙尘暴的风声：一阵两三秒的风，刮着的时候隔一会儿放一阵；level 是风的大小 0..1 */
+  wind(level: number) {
+    const ctx = this.ctx;
+    if (!ctx || level <= 0.02) return;
+    const t = ctx.currentTime;
+    const gust = (type: BiquadFilterType, f0: number, f1: number, q: number, vol: number, dur: number) => {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      const f = ctx.createBiquadFilter();
+      f.type = type;
+      f.Q.value = q;
+      f.frequency.setValueAtTime(f0, t);
+      f.frequency.linearRampToValueAtTime(f1, t + dur * 0.5);
+      f.frequency.linearRampToValueAtTime(f0, t + dur);
+      const g = ctx.createGain();
+      // 慢慢起来、慢慢下去，前后两阵接得上
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(vol * level, t + dur * 0.4);
+      g.gain.linearRampToValueAtTime(0.0001, t + dur);
+      src.connect(f).connect(g).connect(this.master);
+      src.onended = () => g.disconnect();
+      src.start(t, Math.random() * 0.6);
+      src.stop(t + dur + 0.05);
+    };
+    gust('lowpass', 320 + Math.random() * 120, 620 + Math.random() * 200, 0.7, 0.5, 3.4);
+    gust('bandpass', 900 + Math.random() * 300, 1500 + Math.random() * 500, 4, 0.1, 2.8);
+  }
+
   /** 燃烧弹烧起来：罐子碎开，「轰」的一声火窜起来 */
   fireStart(pos: Vec3) {
     if (!this.ctx) return;

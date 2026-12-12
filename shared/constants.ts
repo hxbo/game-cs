@@ -40,6 +40,44 @@ export const ROUND_END_TICKS = 5 * TICK_RATE;
 /** 整场打完后停留多久（显示总积分面板），然后自动开下一场 */
 export const MATCH_OVER_TICKS = 15 * TICK_RATE;
 
+// ---- 地图上的机关 ----
+/** 油桶：挨够了打就爆炸（和高爆手雷一样伤敌人和引爆的人、不伤队友），炸完在原地留下一片火 */
+export const DRUM = {
+  /** 桶的半径和高度（米） */
+  r: 0.3, h: 0.9,
+  /** 耐久：步枪两枪、手枪两枪；被火烧一秒多、挨一颗手雷也会炸 */
+  hp: 45,
+  /** 爆炸半径和中心伤害 */
+  radius: 6, damage: 85, armorPen: 0.57,
+  /** 炸完留下的火烧多久（tick） */
+  fireTicks: 5 * TICK_RATE,
+  /** 被别的爆炸引爆时，晚这么多 tick 再炸（连环炸有个先后） */
+  chainTicks: 10,
+  killReward: 300,
+} as const;
+/** 铜钟的半个边长（米），以及两次敲响之间至少隔多少 tick */
+export const BELL = { half: 0.36, gapTicks: 15 } as const;
+/** 陶罐（纯装饰）的半径和高度 */
+export const POT = { r: 0.2, h: 0.45 } as const;
+
+/** 沙尘暴：只在会刮沙尘暴的地图上，部分回合中途刮起来，期间只看得清二十多米 */
+export const STORM = {
+  /** 每回合有多大可能刮 */
+  chance: 0.4,
+  /** 回合开打后最早 / 最晚多久开始（tick） */
+  minDelay: 12 * TICK_RATE, maxDelay: 50 * TICK_RATE,
+  /** 从起风到完全消散一共多久，其中两头各有一段渐变 */
+  ticks: 26 * TICK_RATE, ramp: 4 * TICK_RATE,
+  /** AI 平时和沙尘暴最大时能看多远（米） */
+  sightNormal: 70, sight: 24,
+} as const;
+
+/** 沙尘暴在某个 tick 的强度 0..1；storm 是 [开始 tick, 结束 tick]，没有沙尘暴为 null */
+export function stormLevel(storm: readonly number[] | null | undefined, tick: number): number {
+  if (!storm || tick <= storm[0] || tick >= storm[1]) return 0;
+  return Math.min(1, (tick - storm[0]) / STORM.ramp, (storm[1] - tick) / STORM.ramp);
+}
+
 // ---- 积分与评选 ----
 /** 个人积分：击杀、助攻、安放 / 拆除炸弹、回合 MVP 各得多少分 */
 export const SCORE = { kill: 2, assist: 1, plant: 2, defuse: 2, mvp: 1 } as const;

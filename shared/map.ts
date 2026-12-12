@@ -1,5 +1,6 @@
 // 地图数据：全部由轴对齐方块（AABB）组成，既用于渲染也用于碰撞和射线检测。
 // 坐标系：x 向东，y 向上，z 向南；单位为米。
+import { BELL, DRUM } from './constants';
 
 export type Vec3 = [number, number, number];
 
@@ -107,6 +108,14 @@ export interface GameMap {
   boxes: Box[];
   /** 斜坡（只用于显示；碰撞已经在 boxes 里） */
   ramps: Ramp[];
+  /** 油桶（桶底中心的位置）：打几枪就炸，炸完留下一片火。碰撞是 boxes 里一个看不见的方块，桶炸了也还挡路 */
+  drums: Vec3[];
+  /** 铜钟（钟的中心位置）：子弹打中会响，全图都听得到 */
+  bells: Vec3[];
+  /** 陶罐（罐底中心的位置）：纯装饰，没有碰撞，子弹打到会碎 */
+  pots: Vec3[];
+  /** 这张图会不会刮沙尘暴 */
+  storm: boolean;
   /** 按阵营：[进攻方（西）, 防守方（东）] */
   spawns: [SpawnPoint[], SpawnPoint[]];
   /** 按阵营的购买区（俯视矩形） */
@@ -215,6 +224,10 @@ function buildDepot(): GameMap {
     half: H,
     boxes,
     ramps: [],
+    drums: [],
+    bells: [],
+    pots: [],
+    storm: false,
     spawns: [spawnsA, spawnsB],
     buyZones: [
       { minX: -H, maxX: -19, minZ: -H, maxZ: H },
@@ -253,6 +266,9 @@ function buildDepot(): GameMap {
 function buildDesert(): GameMap {
   const boxes: Box[] = [];
   const ramps: Ramp[] = [];
+  const drums: Vec3[] = [];
+  const bells: Vec3[] = [];
+  const pots: Vec3[] = [];
   const box = (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, mat: MatId, hidden = false) => {
     const b: Box = {
       min: [Math.min(x1, x2), Math.min(y1, y2), Math.min(z1, z2)],
@@ -303,6 +319,18 @@ function buildDesert(): GameMap {
     }
     ramps.push({ min: [x1, y0, z1], max: [x2, y1, z2], up, mat, side });
   };
+
+  /** 油桶：立在 (x, z)、地面高度 y。碰撞是一个看不见的方块，画面上是圆桶 */
+  const drum = (x: number, z: number, y = 0) => {
+    drums.push([x, y, z]);
+    box(x - DRUM.r, y, z - DRUM.r, x + DRUM.r, y + DRUM.h, z + DRUM.r, 'metal', true);
+  };
+  /** 铜钟：挂在半空的 (x, y, z)，同样是一个看不见的小方块挡子弹 */
+  const bell = (x: number, y: number, z: number) => {
+    bells.push([x, y, z]);
+    box(x - BELL.half, y - BELL.half, z - BELL.half, x + BELL.half, y + BELL.half, z + BELL.half, 'metal', true);
+  };
+  const pot = (x: number, z: number, y = 0) => pots.push([x, y, z]);
 
   // ---------------- 地面与外墙 ----------------
   box(-H, -1, -H, H, 0, H, 'sand');
@@ -458,6 +486,33 @@ function buildDesert(): GameMap {
   crate(25, 13);
   box(23.8, 0, 0, 24.6, 1.2, 6, 'sandstone');
 
+  // ---------------- 机关 ----------------
+  // 油桶：都放在人爱躲的角落 —— 桥洞口、炸弹点的墙角、暗道拐角。躲在旁边要小心被人引爆
+  drum(4.4, -6.6);         // 北桥洞西口的桥墩边
+  drum(8.6, 8.6);          // 南桥洞东口的桥墩边
+  drum(15.1, 2.2);         // 东集市板车旁
+  drum(18.9, -30.9, U);    // A 点东北角
+  drum(9.6, -15.8, U);     // A 点南门内侧
+  drum(8.6, 19.2);         // B 点：北门洞出口旁
+  drum(18.9, 30.9);        // B 点东南角
+  drum(-3.5, 24.6);        // 小院：暗道出口旁
+  drum(-14.4, 29.4);       // 暗道里
+  drum(-0.6, -23.6, U);    // 北街南墙根
+  // 铜钟：一口挂在集市北边的房子外墙上（西平台上方），一口挂在 B 点的城墙上
+  bell(1.5, 6.7, -12.6);
+  bell(8.4, 5, 26);
+  // 陶罐：摊位、水井、墙角
+  pot(-16.2, -7.1); pot(-15.6, -7.25); pot(-14.3, -7.0);
+  pot(-16.1, 9.1); pot(-14.6, 9.2);
+  pot(-1.0, 10.8); pot(-3.1, 9.0);
+  pot(-6.5, 1.3); pot(-9.4, -1.3);
+  pot(18.6, 8.6); pot(18.2, 9.3); pot(19.3, -4.6);
+  pot(-3.3, 30.9); pot(-2.6, 31.3); pot(4.3, 30.6);
+  pot(19.3, 15.7); pot(18.6, 15.9);
+  pot(6.6, -16, U); pot(19.3, -16.2, U); pot(18.5, -15.9, U);
+  pot(4.4, -12.5, U); pot(-5.1, -12.5, U); pot(9, -12.5, U);
+  pot(4.4, -23.7, U); pot(-13.2, -31.2, U);
+
   const spawnsA: SpawnPoint[] = [];
   for (const z of [-28, -22, -14, -6, 0, 6, 14, 20]) spawnsA.push({ x: -28.5, y: 0, z, yaw: -Math.PI / 2 });
   for (const z of [-25, -10, 10, 24]) spawnsA.push({ x: -30.5, y: 0, z, yaw: -Math.PI / 2 });
@@ -471,6 +526,10 @@ function buildDesert(): GameMap {
     half: H,
     boxes,
     ramps,
+    drums,
+    bells,
+    pots,
+    storm: true,
     spawns: [spawnsA, spawnsB],
     buyZones: [
       { minX: -H, maxX: -22, minZ: -H, maxZ: H },

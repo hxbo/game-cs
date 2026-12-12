@@ -6,15 +6,16 @@ import WebSocket from 'ws';
 import {
   BOMB_TICKS, BOMB_WIN_REWARD, BTN, DEFUSE_KIT_TICKS, DEFUSE_REWARD, FREEZE_TICKS, HALF_ROUNDS, LOSS_BASE, LOSS_STEP,
   MATCH_COUNTDOWN_TICKS, MATCH_OVER_TICKS, MAX_MONEY, PLANT_LOSS_BONUS, PLANT_REWARD, PLANT_TICKS,
-  RANK_TITLES, ROUND_END_TICKS, ROUNDS_TO_WIN, SCORE, SIDE_ATTACK, SIDE_DEFEND, START_MONEY, WIN_REWARD,
+  BELL, DRUM, POT, RANK_TITLES, ROUND_END_TICKS, ROUNDS_TO_WIN, SCORE, SIDE_ATTACK, SIDE_DEFEND, START_MONEY, STORM, WIN_REWARD,
+  stormLevel,
 } from '../shared/constants';
-import { MAP, bombSiteAt, setMap } from '../shared/map';
+import { MAP, bombSiteAt, getMap, setMap } from '../shared/map';
 import { ZONE_BODY, ZONE_HEAD, ZONE_LEGS, overlapsAny, raycastPlayer, sweepAxis } from '../shared/physics';
 import {
   MOVE_ACCURATE, VIEW_RECOIL_TRACK, computeSpread, copyPlayerState, createPlayerState, giveWeapon, stepPlayer,
   type InputCmd, type PlayerState, type SimEvent,
 } from '../shared/sim';
-import { BOMB, DEFAULT_PISTOL, FLASH, HE, INCENDIARY, KNIFE, SHOP, SHOP_KIT, SLOTS, SMOKE, WEAPONS } from '../shared/weapons';
+import { BOMB, DEFAULT_PISTOL, DRUM_KILL, FLASH, HE, INCENDIARY, KNIFE, SHOP, SHOP_KIT, SLOTS, SMOKE, WEAPONS, weaponName } from '../shared/weapons';
 import {
   NADE, blockedByWorld, createNade, fireGround, fireReaches, flashDuration, heDamage, nadeDone, segmentInSphere, stepNade,
 } from '../shared/grenade';
@@ -830,7 +831,7 @@ function fireTests() {
     const st = createPlayerState({ x: -27, y: 0, z: 0.5, yaw: 0 }, 0, 800);
     const world: any = {
       tick: 1000, phase: 'live', mode: 'elim', liveFor: 600, bomb: null, bombDrop: null, attackSite: 0,
-      smokes: [], nades: [], players: [], boards: [newBoard(), newBoard()],
+      smokes: [], nades: [], drums: [], sight: 70, players: [], boards: [newBoard(), newBoard()],
       fires: [{ x: -27, y: 0, z: 0, r: R, team: 1, owner: 99, until: 1e9 }],
     };
     let out = -1;
@@ -1002,7 +1003,7 @@ function botTests() {
   {
     const brain = new BotBrain();
     // 固定走通道这条路线（另一条是绕中路从侧门进，14 秒内到不了）
-    brain.think({ id: 1, team: 0, rank: 0, life: 1, hp: 100, state: createPlayerState(spawn0, SIDE_ATTACK, 800), blind: false }, { tick: 0, phase: 'freeze', mode: 'bomb', liveFor: 0, bomb: null, bombDrop: null, attackSite: 0, smokes: [], fires: [], nades: [], players: [], boards: [newBoard(), newBoard()] });
+    brain.think({ id: 1, team: 0, rank: 0, life: 1, hp: 100, state: createPlayerState(spawn0, SIDE_ATTACK, 800), blind: false }, { tick: 0, phase: 'freeze', mode: 'bomb', liveFor: 0, bomb: null, bombDrop: null, attackSite: 0, smokes: [], fires: [], drums: [], sight: 70, nades: [], players: [], boards: [newBoard(), newBoard()] });
     (brain as any).route = 0.9;
     const st = createPlayerState({ x: -4, y: 0, z: -19, yaw: -Math.PI / 2 }, SIDE_ATTACK, 800);
     giveWeapon(st, RIFLE);
@@ -1010,7 +1011,7 @@ function botTests() {
     giveWeapon(st, FLASH);
     const world: any = {
       tick: 1000, phase: 'live', mode: 'bomb', liveFor: 600, bomb: null, bombDrop: null, attackSite: 0,
-      smokes: [], fires: [], nades: [], players: [], boards: [newBoard(), newBoard()],
+      smokes: [], fires: [], drums: [], sight: 70, nades: [], players: [], boards: [newBoard(), newBoard()],
     };
     const ev: SimEvent[] = [];
     const startX = st.x;
@@ -1184,7 +1185,7 @@ function desertTests() {
     st.canPlant = true;
     const world: any = {
       tick: 1000, phase: 'live', mode: 'bomb', liveFor: 60, bomb: null, bombDrop: null, attackSite: k,
-      smokes: [], fires: [], nades: [], players: [], boards: [newBoard(), newBoard()],
+      smokes: [], fires: [], drums: [], sight: 70, nades: [], players: [], boards: [newBoard(), newBoard()],
     };
     let planted = -1, secs = 0;
     for (let i = 0; i < 60 * 40 && planted < 0; i++) {
@@ -1223,6 +1224,174 @@ function desertTests() {
   g.step();
   setMap('depot');
   check('换回仓储区', MAP.id === 'depot' && !!findPath(MAP.spawns[0][0].x, MAP.spawns[0][0].z, 11, -21.5));
+}
+
+// ------------------------------------------------------------ 沙漠小镇的机关：油桶、铜钟、陶罐、沙尘暴
+function propsTests() {
+  console.log('沙漠小镇的机关：油桶、铜钟、沙尘暴');
+  setMap('desert');
+  const inBox = (min: number[], max: number[], skip: (b: any) => boolean) =>
+    MAP.boxes.some((b) => !skip(b) && max[0] > b.min[0] + 1e-6 && min[0] < b.max[0] - 1e-6 && max[1] > b.min[1] + 1e-6 && min[1] < b.max[1] - 1e-6 && max[2] > b.min[2] + 1e-6 && min[2] < b.max[2] - 1e-6);
+  let bad = 0;
+  for (const d of MAP.drums) {
+    const min = [d[0] - DRUM.r, d[1], d[2] - DRUM.r], max = [d[0] + DRUM.r, d[1] + DRUM.h, d[2] + DRUM.r];
+    const own = MAP.boxes.filter((b) => b.hidden && b.min.every((v, a) => Math.abs(v - min[a]) < 1e-6) && b.max.every((v, a) => Math.abs(v - max[a]) < 1e-6));
+    if (own.length !== 1 || inBox(min, max, (b) => b === own[0])) bad++;
+  }
+  for (const d of MAP.bells) {
+    const min = d.map((v) => v - BELL.half), max = d.map((v) => v + BELL.half);
+    if (inBox(min, max, (b) => b.hidden && b.min.every((v: number, a: number) => Math.abs(v - min[a]) < 1e-6))) bad++;
+  }
+  for (const d of MAP.pots) if (inBox([d[0] - POT.r, d[1] + 0.01, d[2] - POT.r], [d[0] + POT.r, d[1] + POT.h, d[2] + POT.r], () => false)) bad++;
+  check('油桶、铜钟各有一个看不见的碰撞块，和陶罐一样都没有卡在别的东西里', bad === 0 && MAP.drums.length >= 8 && MAP.bells.length >= 1 && MAP.pots.length >= 15,
+    `${MAP.drums.length} 个油桶，${MAP.bells.length} 口钟，${MAP.pots.length} 个陶罐，${bad} 处有问题`);
+  check('只有沙漠小镇有这些机关和沙尘暴', getMap('depot').drums.length === 0 && getMap('depot').bells.length === 0 && !getMap('depot').storm && MAP.storm);
+
+  const g = new Game('elim') as any;
+  const ws = [new FakeWs(), new FakeWs(), new FakeWs()];
+  ws.forEach((x) => g.addConnection(x));
+  ws[0].msg({ t: 'join', name: 'A' });
+  ws[1].msg({ t: 'join', name: 'B' });
+  ws[2].msg({ t: 'join', name: 'C' });
+  const [A, foe, mate] = [1, 2, 3].map((id) => g.clients.get(id));
+  const drive = driver(g, ws[0], 1);
+  steps(g, MATCH_COUNTDOWN_TICKS + FREEZE_TICKS + 3);
+  g.storm = null;
+  check('开局：油桶都完好', g.phase === 'live' && g.drums.length === MAP.drums.length && g.drums.every((d: any) => !d.dead && d.hp === DRUM.hp) && g.roundMsg().dm.length === 0);
+
+  // ---- 子弹打油桶：东集市板车旁那个（下标 2）。A 在 8 米外开枪，敌人和队友都站在桶边 ----
+  const K = 2;
+  const [dx, , dz] = MAP.drums[K];
+  place(A, dx, dz + 8, 0);
+  place(foe, dx + 1.8, dz, 0);
+  place(mate, dx, dz - 2, 0);
+  steps(g, 3);
+  const down = -Math.atan2(1.65 - DRUM.h * 0.5, 8);
+  shoot(drive, A, 0, down);
+  steps(g, 2);
+  check('一枪打不炸：油桶掉耐久', !g.drums[K].dead && g.drums[K].hp < DRUM.hp && g.drums[K].hp > 0 && foe.hp === 100, `耐久 ${g.drums[K].hp.toFixed(0)}`);
+  shoot(drive, A, 0, down);
+  steps(g, 3);
+  const dxMsg = ws[1].of('dx').pop();
+  check('第二枪打炸：所有人收到爆炸消息，地图状态里记下这个桶炸了', g.drums[K].dead && dxMsg?.i === K && dxMsg?.fid > 0 && g.roundMsg().dm.join() === String(K));
+  check('油桶爆炸伤到旁边的敌人', foe.hp < 70 && foe.hp > 0, `hp=${foe.hp}`);
+  check('不伤引爆者的队友；引爆的人站得够远也没事', mate.hp === 100 && A.hp === 100);
+  check('伤害记在引爆的人头上', A.dmg === 100 - foe.hp && ws[0].of('hit').length > 0);
+  check('炸完在原地留下一片火（从桶顶上方算视线，桶的残骸不挡火）', g.fires.length === 1 && g.fires[0].lift > DRUM.h && g.fires[0].owner === A.id &&
+    Math.abs(g.fires[0].x - dx) < 1e-9 && g.roundMsg().fi[0][5] > DRUM.h);
+  const hpAfterBlast = foe.hp;
+  steps(g, 24);
+  check('站在油桶的火里会被烧', foe.hp < hpAfterBlast && mate.hp === 100, `${hpAfterBlast} -> ${foe.hp}`);
+  place(foe, 18, 11, 0);
+  place(mate, 18, 12, 0);
+  shoot(drive, A, 0, down);
+  steps(g, DRUM.fireTicks + 5);
+  check('炸过的桶不会再炸，火到时间熄灭', g.fires.length === 0 && ws[1].of('dx').length === 1);
+
+  // ---- 手雷和火也能引爆 ----
+  const far = (i: number) => MAP.drums[i];
+  place(A, -28, 0, 0);
+  g.spawnNade(A, HE, [far(6)[0] - 0.2, 0.2, far(6)[2] - 1.6], [0, 0, 0]);
+  steps(g, NADE.fuse + DRUM.chainTicks + 10);
+  check('手雷在旁边爆炸会引爆油桶（晚一点跟着炸）', g.drums[6].dead && ws[1].of('dx').some((m: any) => m.i === 6));
+  g.spawnNade(A, INCENDIARY, [far(7)[0] + 1.6, 1, far(7)[2]], [0, 0, 0]);
+  steps(g, 60);
+  check('火刚烧到油桶时还没炸', !g.drums[7].dead && g.drums[7].hp < DRUM.hp);
+  steps(g, 80);
+  check('火里的油桶烧一秒多就炸', g.drums[7].dead);
+  steps(g, NADE.fireTicks);
+
+  // ---- 铜钟 ----
+  const bell = MAP.bells[0];
+  place(A, bell[0], bell[2] + 10.6, 0);
+  steps(g, 2);
+  const up = Math.atan2(bell[1] - 1.65, 10.6);
+  shoot(drive, A, 0, up);
+  check('打中铜钟：所有人都收到钟响', ws[1].of('bell').length === 1 && ws[1].of('bell')[0].i === 0 && ws[0].of('bell').length === 1);
+  shoot(drive, A, 0, up);
+  check('连着打不会响成一片', ws[1].of('bell').length === 1);
+  steps(g, BELL.gapTicks + 1);
+  shoot(drive, A, 0, up);
+  shoot(drive, A, 0, 0);
+  check('隔一会儿再打又响一声；没打中钟不响', ws[1].of('bell').length === 2);
+
+  // ---- 沙尘暴 ----
+  check('沙尘暴的强度：起风前是 0，慢慢变大到 1，结束前慢慢变小', stormLevel(null, 5) === 0 && stormLevel([100, 100 + STORM.ticks], 100) === 0 &&
+    Math.abs(stormLevel([100, 100 + STORM.ticks], 100 + STORM.ramp / 2) - 0.5) < 1e-9 && stormLevel([100, 100 + STORM.ticks], 100 + STORM.ticks / 2) === 1 &&
+    Math.abs(stormLevel([100, 100 + STORM.ticks], 100 + STORM.ticks - STORM.ramp / 4) - 0.25) < 1e-9 && stormLevel([100, 100 + STORM.ticks], 100 + STORM.ticks) === 0);
+  check('平时 AI 能看 70 米', g.botWorld().sight === STORM.sightNormal && g.roundMsg().storm === null);
+  g.storm = [g.tick - STORM.ticks / 2, g.tick + STORM.ticks / 2];
+  const stormy = g.botWorld();
+  check('沙尘暴最大时 AI 只看得到二十多米，回合状态里带着起止时间', stormy.sight === STORM.sight && g.roundMsg().storm?.[1] === g.storm[1]);
+  {
+    const brain = new BotBrain() as any;
+    brain.aimYaw = Math.PI;
+    const me = createPlayerState({ x: -28, y: 0, z: -30, yaw: Math.PI }, 0, 800);
+    const at = (z: number) => ({ id: 9, team: 1, x: -28, y: 0, z, crouch: false, carrier: false });
+    const clear = { ...stormy, sight: STORM.sightNormal };
+    check('沙尘暴里 40 米外的人 AI 看不见，15 米的看得见；平时都看得见',
+      brain.canSee(me, at(10), clear) && brain.canSee(me, at(-15), clear) && !brain.canSee(me, at(10), stormy) && brain.canSee(me, at(-15), stormy));
+  }
+  g.storm = null;
+  {
+    // 这张图上有一定几率在回合中途起风：把随机数固定成 0（一定刮、最早刮）看一下
+    const rnd = Math.random;
+    Math.random = () => 0;
+    const g2 = new Game('elim') as any;
+    const w2 = [new FakeWs(), new FakeWs()];
+    w2.forEach((x) => g2.addConnection(x));
+    w2[0].msg({ t: 'join', name: 'X' });
+    w2[1].msg({ t: 'join', name: 'Y' });
+    steps(g2, MATCH_COUNTDOWN_TICKS + FREEZE_TICKS + 3);
+    Math.random = rnd;
+    const live = w2[0].of('rs').find((m: any) => m.ev === 'live');
+    check('回合开打时定下这一回合的沙尘暴，并告诉所有人', g2.phase === 'live' && Array.isArray(g2.storm) && g2.storm[0] === g2.liveAt + STORM.minDelay &&
+      g2.storm[1] - g2.storm[0] === STORM.ticks && live?.storm?.[0] === g2.storm[0], JSON.stringify(g2.storm));
+    w2.forEach((x) => x.close());
+    g2.step();
+  }
+
+  // ---- AI：敌人站在油桶旁边就打油桶；别守在油桶边 ----
+  {
+    const brain = new BotBrain() as any;
+    brain.drumShooter = true;
+    const k = 0;
+    const p = MAP.drums[k];
+    const world = g.botWorld();
+    const st = createPlayerState({ x: p[0] - 9, y: 0, z: p[2] + 0.2, yaw: 0 }, 0, 800);
+    const me = { id: 1, team: 0, rank: 0, life: 1, hp: 100, state: st, blind: false };
+    const near = { id: 9, team: 1, x: p[0], y: p[1], z: p[2] + 1.8, crouch: false, carrier: false };
+    const got = brain.drumShot(me, near, world);
+    check('AI 看到敌人站在完好的油桶旁边，会去打油桶', !!got && got.x === p[0] && got.z === p[2]);
+    check('敌人离油桶远就照常打人', brain.drumShot(me, { ...near, z: p[2] + 6 }, world) === null);
+    const close = { ...me, state: createPlayerState({ x: p[0] - 4, y: 0, z: p[2], yaw: 0 }, 0, 800) };
+    check('自己也在爆炸范围里就不打油桶', brain.drumShot(close, near, world) === null);
+    check('已经炸掉的油桶不用打', world.drums[K].alive === false && brain.drumShot(
+      { ...me, state: createPlayerState({ x: dx, y: 0, z: dz + 9, yaw: 0 }, 0, 800) },
+      { ...near, x: dx + 1.5, z: dz }, world) === null);
+  }
+
+  // ---- 被油桶炸死；下一回合全部复原 ----
+  const k0 = MAP.drums[0];
+  foe.hp = 20;
+  place(foe, k0[0], k0[2] + 1.7, 0);
+  place(A, k0[0] - 7.4, k0[2], -Math.PI / 2);
+  steps(g, 3);
+  const before = ws[0].of('cash').length;
+  const aim = -Math.atan2(1.65 - DRUM.h * 0.5, 7.4);
+  shoot(drive, A, -Math.PI / 2, aim);
+  shoot(drive, A, -Math.PI / 2, aim);
+  steps(g, 3);
+  const km = ws[2].of('k').pop();
+  check('被油桶炸死算引爆者的击杀，击杀信息里写的是「油桶」', !foe.alive && km?.w === DRUM_KILL && km?.k === A.id && weaponName(km.w) === '油桶' && A.kills === 1 &&
+    ws[0].of('cash').slice(before).some((m: any) => m.r === '击杀（油桶）' && m.d === DRUM.killReward), JSON.stringify(km));
+  const dr = ws[1].of('dr').pop();
+  check('死者的伤害报告里也是油桶', dr?.dead === 1 && dr?.w === DRUM_KILL && dr?.k === A.id);
+  steps(g, ROUND_END_TICKS + 2);
+  check('新回合：油桶全部复原', g.phase === 'freeze' && g.drums.every((d: any) => !d.dead && d.hp === DRUM.hp) && g.roundMsg().dm.length === 0 && g.fires.length === 0);
+  ws.forEach((x) => x.close());
+  g.step();
+  setMap('depot');
 }
 
 /** 启动界面选地图和两队人数：只有房间里没有真人时才生效 */
@@ -1316,7 +1485,7 @@ function difficultyTests() {
       st.cooldown = 0;
       const world: any = {
         tick: 1000, phase: 'live', mode: 'elim', liveFor: 600, bomb: null, bombDrop: null, attackSite: 0,
-        smokes: [], fires: [], nades: [], players: [], boards: [newBoard(), newBoard()],
+        smokes: [], fires: [], drums: [], sight: 70, nades: [], players: [], boards: [newBoard(), newBoard()],
       };
       let hp = 100, t = 60 * 10;
       for (let i = 0; i < 60 * 10 && hp > 0; i++) {
@@ -1434,6 +1603,7 @@ statsTests();
 botTests();
 difficultyTests();
 desertTests();
+propsTests();
 roomTests();
 if (process.argv[2]) await networkTest(process.argv[2]);
 console.log(failed ? `\n${failed} 项失败` : '\n全部通过');

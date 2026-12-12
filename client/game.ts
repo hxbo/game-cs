@@ -4,9 +4,9 @@
 //  - 回合状态、购买菜单、观战、开镜、爆破（安放 / 拆除 / 爆炸）、投掷物（高爆 / 闪光 / 烟雾）
 import * as THREE from 'three';
 import {
-  BOMB_TICKS, DEFUSE_KIT_TICKS, DEFUSE_TICKS, INTERP_DELAY_TICKS, MAX_HP, PHYS, PLANT_TICKS, ROUNDS_TO_WIN,
+  BOMB_TICKS, DEFUSE_KIT_TICKS, DEFUSE_TICKS, DRUM, INTERP_DELAY_TICKS, MAX_HP, PHYS, PLANT_TICKS, ROUNDS_TO_WIN,
   SIDE_ATTACK, SIDE_DEFEND, SIDE_NAMES, TEAM_CSS, TEAM_NAMES, TICK_DT, TICK_MS, WARMUP_RESPAWN_TICKS,
-  type GameMode, type Phase,
+  stormLevel, type GameMode, type Phase,
 } from '../shared/constants';
 import { MAP, bombSiteAt, rampSurfaceY, type Vec3 } from '../shared/map';
 import { raycastPlayer, raycastWorld } from '../shared/physics';
@@ -16,7 +16,7 @@ import {
 } from '../shared/sim';
 import { NADE } from '../shared/grenade';
 import {
-  BOMB, FLASH, GRENADE_SLOTS, HE, HELMET_ONLY_PRICE, INCENDIARY, SHOP, SHOP_KIT, SLOT_BOMB, SLOTS, WEAPONS,
+  BOMB, FLASH, GRENADE_SLOTS, HE, HELMET_ONLY_PRICE, INCENDIARY, SHOP, SHOP_KIT, SLOT_BOMB, SLOTS, WEAPONS, weaponName,
 } from '../shared/weapons';
 import { Sound } from './audio';
 import { DropsView } from './drops';
@@ -26,6 +26,7 @@ import { Hud, type BuyCard, type ReportRow, type RosterEntry, type Standing } fr
 import { itemIcons } from './icons';
 import { Input } from './input';
 import { NadesView } from './nades';
+import { PropsView } from './props';
 import { Net } from './net';
 import { PlayerModel } from './players';
 import type { Settings } from './settings';
@@ -103,6 +104,8 @@ export class Game {
   readonly vm: ViewModel;
   readonly drops: DropsView;
   readonly nades: NadesView;
+  /** 地图上的机关：油桶、铜钟、陶罐 */
+  readonly props: PropsView;
   readonly net = new Net();
 
   joined = false;
@@ -199,6 +202,10 @@ export class Game {
   private smokeList: number[][] | null = null;
   /** 服务器发来的火焰列表，同上 */
   private fireList: number[][] | null = null;
+  /** 本回合的沙尘暴：[开始, 结束]（服务器 tick）；没有为 null */
+  private storm: number[] | null = null;
+  private stormOn = false;
+  private windT = 0;
   /** 最近一份伤害报告（阵亡时、回合结束时服务器发来）；新的一条命 / 新回合清掉 */
   private report: { title: string; rows: ReportRow[] } | null = null;
 
@@ -218,6 +225,7 @@ export class Game {
     this.vm = new ViewModel(this.world.vmScene);
     this.drops = new DropsView(this.world.scene);
     this.nades = new NadesView(this.world.scene, this.fx, this.sound);
+    this.props = new PropsView(this.world.scene, this.fx, this.sound);
     this.input = new Input(this.world.renderer.domElement);
     this.bombObj = buildWorldGun(BOMB).group;
     this.bombObj.visible = false;
@@ -636,6 +644,10 @@ export class Game {
         this.nades.extinguish(m.id, performance.now());
         break;
       case 'dr': this.onReport(m); break;
+      case 'dx': this.onDrumBlast(m); break;
+      case 'bell':
+        this.props.ring(m.i);
+        break;
       case 'fl': {
         // 被闪光弹闪到；还没恢复时又被闪，取更长的那个
         const now = performance.now();
@@ -677,8 +689,11 @@ export class Game {
     if (this.bomb && (!prevBomb || prevBomb.at !== this.bomb.at)) this.beepT = 0;
     if (Array.isArray(m.sm)) this.smokeList = m.sm;
     if (Array.isArray(m.fi)) this.fireList = m.fi;
+    if (Array.isArray(m.dm)) this.props.syncDrums(m.dm);
+    this.storm = Array.isArray(m.storm) ? m.storm : null;
     if (m.ev === 'freeze' || m.ev === 'warmup') {
       this.nades.clearFlying();
+      this.props.resetPots();
       this.report = null;
     }
     // 整场打完：总积分面板一直显示到下一场开始
@@ -865,6 +880,7 @@ export class Game {
     pts.forEach((p, i) => {
       const end: Vec3 = [p[0], p[1], p[2]];
       if (w.kind !== 'knife' && i < 3) this.fx.tracer(from, this.tmp2.set(p[0], p[1], p[2]));
+      if (w.kind !== 'knife') this.props.shot(m.o, end);
       if (p[3] === 1) this.fx.blood(end, w.kind === 'knife' ? 8 : 10);
       else if (p[3] === 2 && w.kind !== 'knife') {
         const n: Vec3 = [p[4], p[5], p[6]];
@@ -898,8 +914,26 @@ export class Game {
       const cam = this.world.camera.position;
       const d = Math.hypot(cam.x - pos[0], cam.y - pos[1], cam.z - pos[2]);
       this.shake = Math.max(this.shake, Math.max(0, 0.75 - d / 16));
+      this.props.blast(pos, 3);
     } else if (m.k === FLASH) {
       this.sound.flashBang(pos);
+    }
+  }
+
+  /** 油桶爆炸：火光、巨响、震屏，然后原地烧起来 */
+  private onDrumBlast(m: any) {
+    const base = MAP.drums[m.i];
+    if (!base || !Array.isArray(m.p)) return;
+    const pos: Vec3 = [m.p[0], m.p[1], m.p[2]];
+    this.props.explodeDrum(m.i);
+    this.fx.explosion(pos, 0.34);
+    this.sound.heExplosion(pos);
+    const cam = this.world.camera.position;
+    const d = Math.hypot(cam.x - pos[0], cam.y - pos[1], cam.z - pos[2]);
+    this.shake = Math.max(this.shake, Math.max(0, 0.8 - d / 16));
+    if (m.fid) {
+      const now = performance.now();
+      this.nades.ignite(m.fid, base, now, now + (m.fu - this.serverTick()) * TICK_MS, DRUM.h + 0.2);
     }
   }
 
@@ -954,7 +988,7 @@ export class Game {
     let title = '本回合伤害';
     if (m.dead) {
       const killer = m.k && m.k !== this.myId ? this.roster.get(m.k) : undefined;
-      const wname = WEAPONS[m.w]?.name ?? '';
+      const wname = weaponName(m.w);
       title = killer ? `你被 ${killer.name} 用 ${wname}${m.h ? ' 爆头' : ''}击杀`
         : m.k === this.myId ? `你被自己的${wname}杀死了`
         : m.w === BOMB ? '你被炸弹炸死了' : '你阵亡了';
@@ -966,7 +1000,7 @@ export class Game {
     const killer = m.k ? this.roster.get(m.k) : undefined;
     const victim = this.roster.get(m.v);
     const assist = m.a ? this.roster.get(m.a) : undefined;
-    const wname = WEAPONS[m.w]?.name ?? '?';
+    const wname = weaponName(m.w);
     this.hud.killFeed(
       killer && m.k !== m.v ? { name: killer.name, team: killer.team } : null,
       victim ? { name: victim.name, team: victim.team } : { name: '?', team: 0 },
@@ -1141,6 +1175,7 @@ export class Game {
         this.fx.impact(p, wall.normal, surf);
         if (i < 2) this.sound.impact(p, surf, 0.7);
       }
+      this.props.shot(o, [end.x, end.y, end.z]);
       if (i < 3) this.fx.tracer(from, end);
     });
   }
@@ -1183,6 +1218,18 @@ export class Game {
     if (this.fireList && this.tickOffset !== null) {
       this.nades.syncFires(this.fireList, (tick) => performance.now() + (tick - this.serverTick()) * TICK_MS);
       this.fireList = null;
+    }
+    this.props.update(dt);
+    // 沙尘暴：强度按服务器的时间算，所有人同时起风、同时收风
+    const storm = this.joined ? stormLevel(this.storm, this.serverTick()) : 0;
+    this.world.setStorm(storm);
+    this.hud.setStorm(storm);
+    if (storm > 0 && !this.stormOn) this.hud.showBanner('沙尘暴来了', '能见度越来越低，远处什么都看不见', '#e0b872', 3200);
+    this.stormOn = storm > 0;
+    this.windT -= dt;
+    if (storm > 0.02 && this.windT <= 0) {
+      this.windT = 1.5 + Math.random() * 0.6;
+      this.sound.wind(storm);
     }
     const fog = this.nades.update(dt, performance.now(), this.world.camera.position);
     this.hud.setSmoke(this.joined ? fog * 0.97 : 0);

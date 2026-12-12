@@ -113,11 +113,12 @@ export function blockedByWorld(a: Vec3, b: Vec3): boolean {
 /**
  * 燃烧弹的火烧不烧得到脚底在 p 的人（或者地面上的点 p）：火是地面上一个半径 r 的圆，
  * 只烧同一层的（桥下的火烧不到桥上的人），而且不会穿墙。fire 是火焰中心在地面上的位置。
+ * lift：从火焰中心上方多高的地方看过去算「没被墙挡住」。油桶炸出来的火，中心就在桶里，要从桶顶上方算。
  */
-export function fireReaches(fire: Vec3, p: Vec3, r: number): boolean {
+export function fireReaches(fire: Vec3, p: Vec3, r: number, lift = 0.45): boolean {
   const dx = p[0] - fire[0], dz = p[2] - fire[2];
   if (dx * dx + dz * dz > r * r || Math.abs(p[1] - fire[1]) > 1.3) return false;
-  return !blockedByWorld([fire[0], fire[1] + 0.45, fire[2]], [p[0], p[1] + 0.45, p[2]]);
+  return !blockedByWorld([fire[0], fire[1] + lift, fire[2]], [p[0], p[1] + 0.45, p[2]]);
 }
 
 /**

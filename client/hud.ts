@@ -118,6 +118,7 @@ export class Hud {
   private nadesEl = $('nades');
   private flashEl = $('flashbang');
   private fogEl = $('smokefog');
+  private stormEl = $('stormfog');
   private role0 = $('role0');
   private role1 = $('role1');
   private progressEl = $('progress');
@@ -138,7 +139,7 @@ export class Hud {
   private last = {
     hp: -1, mag: -1, res: -1, w: '', gap: -1, center: '', money: -1, armor: -1, helmet: false,
     timer: '', phase: '', alive: '', hint: '', spec: '', bm: '', roles: '', prog: '', action: '', equip: '', mark: '',
-    nades: '', flash: -1, fog: -1, report: '',
+    nades: '', flash: -1, fog: -1, report: '', storm: -1,
   };
 
   show(v: boolean) {
@@ -407,6 +408,14 @@ export class Hud {
     if (v === this.last.flash) return;
     this.last.flash = v;
     this.flashEl.style.opacity = String(v);
+  }
+
+  /** 沙尘暴：眼前蒙一层黄沙，0..1 */
+  setStorm(a: number) {
+    const v = Math.round(a * 40) / 40;
+    if (v === this.last.storm) return;
+    this.last.storm = v;
+    this.stormEl.style.opacity = String(v * 0.2);
   }
 
   /** 人在烟雾里时盖一层灰，0..1 */

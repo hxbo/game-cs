@@ -118,6 +118,13 @@ export const HE = 9;
 export const FLASH = 10;
 export const SMOKE = 11;
 export const INCENDIARY = 12;
+/** 被油桶炸死时，击杀信息里的「武器」编号（不是真的武器，不在 WEAPONS 里） */
+export const DRUM_KILL = -2;
+
+/** 击杀信息、伤害报告里显示的武器名字 */
+export function weaponName(id: number): string {
+  return id === DRUM_KILL ? '油桶' : WEAPONS[id]?.name ?? '?';
+}
 /** 武器栏位数 */
 export const SLOTS = 8;
 export const SLOT_BOMB = 3;

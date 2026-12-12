@@ -248,6 +248,15 @@ netsh advfirewall firewall add rule name="BlockFront" dir=in action=allow protoc
 
 斜坡在碰撞上是一级级看不见的小台阶（每级 0.2 米，直接走上去），画面上是一整个斜面。
 
+### 这张图上的机关
+
+- **油桶**（10 个，红色带黄圈）：放在桥洞口、炸弹点的墙角、暗道拐角这些爱躲人的地方。挨两枪就**爆炸**（半径 6 米，中心伤害 85），炸完在原地**烧 5 秒**。手雷在旁边炸、火烧一秒多也会引爆它，离得近的油桶会连环炸。和手雷一样：伤敌人和引爆的人自己，不伤引爆者的队友；击杀算引爆的人的。炸过的桶烧成黑壳留在原地（还能当掩体），下一回合复原。
+- **沙尘暴**：大约四成的回合里，开打后 12 到 50 秒之间会刮起来，持续 26 秒（前后各有 4 秒渐变）。最大时只看得清二十多米，远处一片黄沙——狙击枪没用了，正好趁机冲点或者转点。所有人同时起风、同时收风，AI 的视野也一样受限。
+- **铜钟**（2 口）：一口挂在集市北边房子的外墙上（西平台上方），一口挂在 B 点的城墙上。子弹打中会响，全图都听得到，可以用来声东击西——远处的敌方 AI 会朝钟的方向看。
+- **陶罐**：摊位边、水井旁、墙角摆着一些，子弹擦到或者旁边有爆炸就会碎，纯装饰，下一回合复原。
+
+AI 会利用和提防这些机关：看到敌人站在完好的油桶旁边、自己又在爆炸范围外，会改打油桶；守点时不挑油桶旁边的位置。
+
 AI 在这张图上有自己的一套站位、进攻路线和封烟位置（数据在 `shared/map.ts` 的 `ai` 里）：会走斜坡、上桥、上城墙，分得清桥上和桥下；进攻方有一部分人会从上层绕侧翼，防守方的中路机动位有时会架在桥上。
 
 ## 开发
@@ -288,6 +297,7 @@ client/
   players.ts       其他玩家的角色模型（圆头戴盔、关节分段的士兵）和动画（走路、下蹲、倒地、背着的炸弹）
   icons.ts         把武器和装备的 3D 模型渲染成购买菜单、击杀提示用的图片
   nades.ts         飞行中的投掷物、爆炸、烟雾团、燃烧弹的火
+  props.ts         地图上的机关：油桶、铜钟、陶罐的模型和动静
   viewmodel.ts     第一人称手持武器：晃动、后坐（弹簧）、枪口火光和火舌、枪管冒烟、换弹、拉栓 / 泵动、抛壳
   drops.ts         地上的枪和炸弹
   effects.ts       弹道、弹孔、按材质区分的烟尘 / 碎屑 / 火花、血雾、爆炸
@@ -315,7 +325,7 @@ scripts/
 
 - 移动手感：`shared/constants.ts` 的 `PHYS`
 - 回合时长、获胜回合数、金钱奖励、炸弹时间（安放 / 拆除 / 爆炸）和爆炸范围：`shared/constants.ts`
-- 武器、投掷物、价格、击杀奖励、商店：`shared/weapons.ts`；投掷物的引信、飞行速度、烟雾和火焰的时长：`shared/grenade.ts` 的 `NADE`；积分规则和前三名的称号：`shared/constants.ts` 的 `SCORE`、`RANK_TITLES`
+- 武器、投掷物、价格、击杀奖励、商店：`shared/weapons.ts`；投掷物的引信、飞行速度、烟雾和火焰的时长：`shared/grenade.ts` 的 `NADE`；积分规则和前三名的称号：`shared/constants.ts` 的 `SCORE`、`RANK_TITLES`；油桶的耐久和威力、沙尘暴的几率和时长：同一个文件的 `DRUM`、`STORM`；机关摆在哪：`shared/map.ts` 里沙漠小镇的「机关」一段
 - 射击手感：`shared/weapons.ts` 里每把枪的 `pattern`（连射弹道，度）、`spread` / `spreadMove` / `spreadFire` / `recovery`（精度）、`viewKick`（镜头上跳）；镜头跟随比例、急停阈值、准星回位速度在 `shared/sim.ts` 开头（`VIEW_RECOIL_TRACK`、`MOVE_ACCURATE`、`PUNCH_EXP` / `PUNCH_LIN`）；手里的枪怎么动、火光多大在 `client/viewmodel.ts` 的 `VM_RECOIL`；枪声在 `client/synth.ts` 的 `GUNS`（爆炸在 `BLASTS`，换弹 / 拉栓等机械声在 `MECH`）
 - AI 的枪法难度档位（`DIFFICULTY`：瞄准误差、反应时间、转枪速度、压枪）、交战距离（`REACH`）、购买策略、守点时长：`server/bots.ts`；每张地图上 AI 的站位、进攻路线、封烟位置：`shared/map.ts` 里各地图的 `ai`
 - 地图：`shared/map.ts`，每个物体就是一个 `box(x1, y1, z1, x2, y2, z2, 材质)`；炸弹点是 `bombSites` 里的矩形区域。加新地图：写一个 `buildXxx()`，登记到 `BUILDERS`，再在 `client/world.ts` 的 `THEMES` 里配一套天空

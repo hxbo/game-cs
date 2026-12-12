@@ -1,6 +1,7 @@
 // 渲染器、场景、灯光、天空，以及把地图方块变成网格。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { STORM } from '../shared/constants';
 import { MAP, isResting, type MatId } from '../shared/map';
 import { buildDecor } from './decor';
 import { buildDesertDecor } from './decorDesert';
@@ -45,6 +46,10 @@ const THEMES: Record<string, Theme> = {
   },
 };
 let theme = THEMES.depot;
+/** 沙尘暴最大时雾的颜色和远近（米）。远端比 AI 的视距稍远一点：AI 看得到的人，真人也隐约看得到 */
+const STORM_COLOR = new THREE.Color(0xc9a468);
+const STORM_FAR = STORM.sight + 4;
+const STORM_NEAR = 1.5;
 
 /** 天空渐变：天顶深蓝 → 地平线发白，太阳一侧偏暖 */
 function skyColor(dir: THREE.Vector3, out: THREE.Color, groundColor: THREE.Color): THREE.Color {
@@ -85,6 +90,11 @@ export class World {
   readonly surfaces: Surfaces;
   /** 跟着相机走的远景：天空、太阳光晕、云、远山 */
   private skyGroup = new THREE.Group();
+  /** 沙尘暴：一层跟着相机的沙尘罩子（盖住天空），以及被它压暗的两盏灯 */
+  private dust!: THREE.Mesh;
+  private hemiLight!: THREE.HemisphereLight;
+  private sunLight!: THREE.DirectionalLight;
+  private stormK = 0;
   private siteMarks = new THREE.Group();
   private vmSun: THREE.DirectionalLight;
   private envRT: THREE.WebGLRenderTarget;
@@ -120,8 +130,10 @@ export class World {
     this.vmScene.environmentIntensity = 0.75;
 
     // 灯光
-    this.scene.add(new THREE.HemisphereLight(theme.hemiSky, theme.hemiGround, theme.hemi));
+    this.hemiLight = new THREE.HemisphereLight(theme.hemiSky, theme.hemiGround, theme.hemi);
+    this.scene.add(this.hemiLight);
     const sun = new THREE.DirectionalLight(theme.sun, theme.sunPower);
+    this.sunLight = sun;
     sun.position.copy(SUN_DIR).multiplyScalar(70);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -145,6 +157,15 @@ export class World {
     this.vmScene.add(this.vmSun);
 
     this.buildSky();
+    this.dust = new THREE.Mesh(new THREE.SphereGeometry(300, 24, 12), new THREE.MeshBasicMaterial({
+      color: STORM_COLOR, side: THREE.BackSide, transparent: true, opacity: 0, depthWrite: false, fog: false,
+      // 雾的颜色不经过色调映射；罩子也不能经过，不然两者差一点，远处的东西会在天空上透出轮廓
+      toneMapped: false,
+    }));
+    // 画在天空、云、远山之后，场景之前
+    this.dust.renderOrder = -0.5;
+    this.dust.visible = false;
+    this.skyGroup.add(this.dust);
     this.scene.add(this.skyGroup);
     this.buildMap();
     this.buildSiteMarks();
@@ -345,6 +366,27 @@ export class World {
       mesh.receiveShadow = true;
       this.scene.add(mesh);
     }
+  }
+
+  /**
+   * 沙尘暴的强度 0..1：雾越来越近、越来越黄，天空被沙尘盖住，阳光变暗。
+   * 最大时二十多米外就什么都看不见了。
+   */
+  setStorm(level: number) {
+    const k = Math.round(level * 200) / 200;
+    if (k === this.stormK) return;
+    this.stormK = k;
+    const e = k * k * (3 - 2 * k);
+    const fog = this.scene.fog as THREE.Fog;
+    // 能见度按比例收缩（不是线性），起风和收风的过程看起来才均匀
+    fog.far = theme.fogFar * Math.pow(STORM_FAR / theme.fogFar, e);
+    fog.near = theme.fogNear * Math.pow(STORM_NEAR / theme.fogNear, e);
+    fog.color.setHex(theme.fog).lerp(STORM_COLOR, e);
+    (this.scene.background as THREE.Color).copy(fog.color);
+    (this.dust.material as THREE.MeshBasicMaterial).opacity = Math.min(1, e * 1.15);
+    this.dust.visible = e > 0.005;
+    this.hemiLight.intensity = theme.hemi * (1 - 0.15 * e);
+    this.sunLight.intensity = theme.sunPower * (1 - 0.55 * e);
   }
 
   setFov(fov: number) {

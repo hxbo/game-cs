@@ -197,7 +197,9 @@ html, body {
 #bm-msg { color: #ff9a9a; margin-right: auto; opacity: 1; }
 
 /* ---------------------------------------------------------------- 投掷物 */
-#flashbang, #smokefog { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+#flashbang, #smokefog, #stormfog { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+/* 沙尘暴：眼前蒙一层黄沙，四周更浓 */
+#stormfog { background: radial-gradient(ellipse at center, rgba(201,164,104,.55), rgba(176,134,74,1)); }
 #flashbang { background: #fff; }
 #smokefog { background: #b4b7b9; }
 #nades { display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 4px; min-height: 30px; }

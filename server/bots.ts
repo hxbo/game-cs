@@ -6,7 +6,7 @@
 //   2. 赶路 / 站位（travel）：沿寻路结果跑过去；到了守点位置就架住一个方向，隔一阵换个位置
 //   3. 交火（fight）：点射 → 横移 → 急停再打；换弹找掩体；打空了掏手枪
 // 另外有一套投掷物逻辑：用和游戏里完全相同的弹道试算，找到能把雷扔到目标点的角度再出手。
-import { BTN, PHYS, PLANT_TICKS, SIDE_ATTACK, type GameMode, type Phase } from '../shared/constants';
+import { BTN, DRUM, PHYS, PLANT_TICKS, SIDE_ATTACK, type GameMode, type Phase } from '../shared/constants';
 import { NADE, blockedByWorld, createNade, fireReaches, nadeDone, segmentInSphere, stepNade } from '../shared/grenade';
 import { MAP, bombSiteAt, type Vec3 } from '../shared/map';
 import { MOVE_ACCURATE, aimDir, canDefuseHere, eyeHeight, inBuyZone, plantBlocker, type PlayerState } from '../shared/sim';
@@ -40,6 +40,15 @@ export interface BotFire {
   team: number;
   owner: number;
   until: number;
+  /** 从火焰中心上方多高算视线（见 fireReaches）；不写就是燃烧弹的默认值 */
+  lift?: number;
+}
+
+/** 地图上的一个油桶 */
+export interface BotDrum {
+  x: number; y: number; z: number;
+  /** 还没炸 */
+  alive: boolean;
 }
 
 /** 队伍共享的敌情：谁在什么时候在哪被看到过 */
@@ -74,8 +83,12 @@ export interface BotWorld {
   /** 本回合进攻方打算去的炸弹点 */
   attackSite: number;
   smokes: { x: number; y: number; z: number; r: number }[];
-  /** 还在烧的火（燃烧弹）：地面上半径 r 的圆；team / owner 是扔的人 */
+  /** 还在烧的火（燃烧弹、油桶）：地面上半径 r 的圆；team / owner 是扔的人 */
   fires: BotFire[];
+  /** 地图上的油桶 */
+  drums: BotDrum[];
+  /** 现在最远能看多远（米）：沙尘暴里看不远 */
+  sight: number;
   nades: BotNade[];
   /** 所有活着的玩家 */
   players: BotSeen[];
@@ -251,6 +264,8 @@ function pickHold(spec: HoldSpec, claims: Map<number, P2>, id: number, prev: P2 
     score += Math.min(vis.length, 2) * 2.5 - Math.max(0, vis.length - 2) * 1.2;
     if (spec.must) score += blockedByWorld(eye, spec.must) ? -4 : 3;
     if (nearWall(p[0], p[1], y)) score += 2;
+    // 别守在油桶旁边：被人一枪引爆就没了
+    if (MAP.drums.some((d) => Math.hypot(d[0] - p[0], d[2] - p[1]) < 3 && Math.abs(d[1] - y) < 1.5)) score -= 3;
     for (const [oid, c] of claims) if (oid !== id && Math.hypot(c[0] - p[0], c[1] - p[1]) < 3) score -= 5;
     if (prev && Math.hypot(prev[0] - p[0], prev[1] - p[1]) < 6) score -= 5;
     if (score > bestScore) {
@@ -382,6 +397,8 @@ export class BotBrain {
   private farThreat: Vec3 | null = null;
   private farThreatAt = -9999;
   private crouchy = Math.random() < 0.35;
+  /** 会不会打敌人身边的油桶 */
+  private drumShooter = Math.random() < 0.65;
   private diff = diff;
   private headHunter = Math.random() < this.diff.headHunters;
   /** 个体差异：反应快慢、枪法好坏 */
@@ -622,7 +639,7 @@ export class BotBrain {
     const h = o.crouch ? PHYS.crouchHeight : PHYS.standHeight;
     const dx = o.x - s.x, dz = o.z - s.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > 70) return false;
+    if (dist > w.sight) return false;
     // 视野：正前方约 170°；贴得很近时背后也能察觉
     if (dist > 3.5) {
       const fx = -Math.sin(this.aimYaw), fz = -Math.cos(this.aimYaw);
@@ -721,7 +738,16 @@ export class BotBrain {
     const dx = o.x - s.x, dz = o.z - s.z;
     const dist = Math.hypot(dx, dz);
     const h = o.crouch ? PHYS.crouchHeight : PHYS.standHeight;
-    const aimY = o.y + (this.headHunter && dist < 25 ? h - 0.17 : h * 0.68);
+    // 瞄哪儿：平时瞄人；敌人就站在油桶旁边、自己离得够远，打油桶更划算
+    let ax = dx, az = dz;
+    let aimY = o.y + (this.headHunter && dist < 25 ? h - 0.17 : h * 0.68);
+    const drum = this.drumShot(me, o, w);
+    if (drum) {
+      ax = drum.x - s.x;
+      az = drum.z - s.z;
+      aimY = drum.y + DRUM.h * 0.55;
+    }
+    const adist = Math.hypot(ax, az);
     const dy = aimY - (s.y + eyeHeight(s.crouch));
 
     if (t >= this.errUntil) {
@@ -731,8 +757,8 @@ export class BotBrain {
       this.errPitch = (Math.random() + Math.random() - 1) * sigma * 1.4;
     }
     // 压枪：把后坐力顶开的角度反着拉回来一部分（连射弹道上爬、左右摆，压不全就会打飘）
-    const yaw = yawTo(dx, dz) + this.errYaw - s.punchY * this.comp;
-    const pitch = Math.atan2(dy, dist) + this.errPitch - s.punchP * this.comp;
+    const yaw = yawTo(ax, az) + this.errYaw - s.punchY * this.comp;
+    const pitch = Math.atan2(dy, adist) + this.errPitch - s.punchP * this.comp;
     this.turnTo(yaw, pitch, this.diff.turn * Math.min(1.2, this.skill));
     const err = Math.hypot(wrap(yaw - this.aimYaw), pitch - this.aimPitch);
 
@@ -805,6 +831,24 @@ export class BotBrain {
       this.pauseUntil = t + Math.round(rnd(4, 12) / this.skill);
       if (this.burst <= 0) this.endBurst(s, t, dist, rnd(4, 10));
     }
+  }
+
+  /** 敌人身边有没有值得打的油桶：他在爆炸范围里、我在范围外，而且我看得到朝我这一面的桶壁 */
+  private drumShot(me: BotSelf, o: BotSeen, w: BotWorld): BotDrum | null {
+    if (!this.drumShooter) return null;
+    const s = me.state;
+    const def = WEAPONS[s.inv[s.slot]];
+    if (!def || def.mag <= 0 || def.kind === 'grenade') return null;
+    const eye: Vec3 = [s.x, s.y + eyeHeight(s.crouch), s.z];
+    for (const d of w.drums) {
+      if (!d.alive || Math.hypot(d.x - o.x, d.z - o.z) > 3 || Math.abs(d.y - o.y) > 1.5) continue;
+      const mine = Math.hypot(d.x - s.x, d.z - s.z);
+      if (mine < DRUM.radius + 1.5 || mine > 40) continue;
+      const ux = (s.x - d.x) / mine, uz = (s.z - d.z) / mine;
+      if (blockedByWorld(eye, [d.x + ux * (DRUM.r + 0.15), d.y + DRUM.h * 0.55, d.z + uz * (DRUM.r + 0.15)])) continue;
+      return d;
+    }
+    return null;
   }
 
   /** 一轮点射打完：停一下，多数时候顺势横移一段再打 */
@@ -891,7 +935,7 @@ export class BotBrain {
   /** 是不是正站在会烧到自己的火里 */
   private inFire(me: BotSelf, w: BotWorld): boolean {
     const s = me.state;
-    return w.fires.some((f) => this.fireHurts(f, me) && fireReaches([f.x, f.y, f.z], [s.x, s.y, s.z], f.r));
+    return w.fires.some((f) => this.fireHurts(f, me) && fireReaches([f.x, f.y, f.z], [s.x, s.y, s.z], f.r, f.lift));
   }
 
   /** 这一 tick 按着的方向键对应的移动方向（单位向量）；没在走返回 null */
@@ -915,7 +959,7 @@ export class BotBrain {
       const d = Math.hypot(dx, dz);
       if (d > f.r + 2.5 || Math.abs(s.y - f.y) > 1.6) continue;
       const c: Vec3 = [f.x, f.y, f.z];
-      if (fireReaches(c, [s.x, s.y, s.z], f.r + 0.25)) {
+      if (fireReaches(c, [s.x, s.y, s.z], f.r + 0.25, f.lift)) {
         // 朝背离火焰中心的方向跑，那边走不通就换个角度
         const base = d > 0.2 ? Math.atan2(dz, dx) : me.id;
         for (const off of [0, 0.7, -0.7, 1.4, -1.4, 2.2, -2.2, Math.PI]) {
@@ -928,7 +972,7 @@ export class BotBrain {
         return;
       }
       const mv = this.moveDir(cmd);
-      if (mv && fireReaches(c, [s.x + mv[0] * 1.1, s.y, s.z + mv[1] * 1.1], f.r + 0.25)) cmd.b &= ~MOVE_KEYS;
+      if (mv && fireReaches(c, [s.x + mv[0] * 1.1, s.y, s.z + mv[1] * 1.1], f.r + 0.25, f.lift)) cmd.b &= ~MOVE_KEYS;
     }
   }
 

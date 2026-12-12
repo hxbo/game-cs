@@ -250,7 +250,12 @@ export class NadesView {
 
   // ---------------------------------------------------------------- 火
 
-  private addBlaze(id: number, p: Vec3, born: number, until: number) {
+  /** 油桶炸出来的火：位置是桶底，lift 是算视线的高度（要高过桶顶） */
+  ignite(id: number, p: Vec3, nowMs: number, untilMs: number, lift: number) {
+    this.addBlaze(id, p, nowMs, untilMs, lift);
+  }
+
+  private addBlaze(id: number, p: Vec3, born: number, until: number, lift = 0.45) {
     if (this.blazes.some((b) => b.id === id)) return;
     const mats: THREE.SpriteMaterial[] = [];
     for (let i = 0; i < 4; i++) {
@@ -268,7 +273,7 @@ export class NadesView {
       const hit = raycastWorld(MAP.boxes, [x, p[1] + 1.4, z], [0, -1, 0], 2.7);
       if (!hit) continue;
       let y = p[1] + 1.4 - hit.t;
-      if (!fireReaches(p, [x, y, z], FIRE_R)) continue;
+      if (!fireReaches(p, [x, y, z], FIRE_R, lift)) continue;
       y = rampSurfaceY(x, y, z) ?? y;
       const sprite = new THREE.Sprite(mats[flames.length % mats.length]);
       // 以火苗根部为基准点，立在地面上
@@ -309,9 +314,9 @@ export class NadesView {
   syncFires(list: number[][], toMs: (tick: number) => number) {
     const ids = new Set(list.map((s) => s[0]));
     for (const b of [...this.blazes]) if (!ids.has(b.id)) this.removeBlaze(b);
-    for (const [id, x, y, z, until] of list) {
+    for (const [id, x, y, z, until, lift] of list) {
       const end = toMs(until);
-      this.addBlaze(id, [x, y, z], end - (NADE.fireTicks / 60) * 1000, end);
+      this.addBlaze(id, [x, y, z], end - (NADE.fireTicks / 60) * 1000, end, lift ?? 0.45);
     }
   }
 

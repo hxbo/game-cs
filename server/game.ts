@@ -3,11 +3,11 @@
 // 以及个人数据：伤害报告、助攻、回合 MVP、整场的积分排名。
 import type { WebSocket } from 'ws';
 import {
-  ASSIST_DAMAGE, BOMB_DAMAGE, BOMB_RADIUS, BOMB_TICKS, BOMB_WIN_REWARD, BUY_TICKS, DEFUSE_REWARD, FREEZE_TICKS, HALF_ROUNDS,
+  ASSIST_DAMAGE, BELL, BOMB_DAMAGE, BOMB_RADIUS, BOMB_TICKS, BOMB_WIN_REWARD, BUY_TICKS, DEFUSE_REWARD, DRUM, FREEZE_TICKS, HALF_ROUNDS,
   HISTORY_TICKS, LOSS_BASE, LOSS_MAX, LOSS_STEP, MATCH_COUNTDOWN_TICKS, MATCH_OVER_TICKS, MAX_HP, MAX_MONEY,
   MAX_PLAYERS, PHYS, PLANT_LOSS_BONUS, PLANT_REWARD, RANK_TITLES, ROUND_END_TICKS, ROUND_TICKS, ROUNDS_TO_WIN, SCORE,
-  SIDE_ATTACK, SIDE_DEFEND, SNAPSHOT_EVERY, SPAWN_PROTECT_TICKS, START_MONEY, TEAM_NAMES, TICK_DT, TICK_MS,
-  WARMUP_RESPAWN_TICKS, WIN_REWARD, type GameMode, type Phase,
+  SIDE_ATTACK, SIDE_DEFEND, SNAPSHOT_EVERY, SPAWN_PROTECT_TICKS, START_MONEY, STORM, TEAM_NAMES, TICK_DT, TICK_MS,
+  WARMUP_RESPAWN_TICKS, WIN_REWARD, stormLevel, type GameMode, type Phase,
 } from '../shared/constants';
 import {
   NADE, blockedByWorld, createNade, fireGround, fireReaches, flashDuration, heDamage, nadeDone, stepNade, type Nade,
@@ -18,7 +18,7 @@ import {
   aimDir, createPlayerState, eyeHeight, giveWeapon, stepPlayer,
   type InputCmd, type PlayerState, type SimEvent,
 } from '../shared/sim';
-import { BOMB, FLASH, HE, INCENDIARY, SLOT_BOMB, SLOTS, SMOKE, WEAPONS } from '../shared/weapons';
+import { BOMB, DRUM_KILL, FLASH, HE, INCENDIARY, SLOT_BOMB, SLOTS, SMOKE, WEAPONS, weaponName } from '../shared/weapons';
 import { BotBrain, DIFFICULTY, DIFFICULTY_IDS, botDifficulty, newBoard, setBotDifficulty, type BotWorld, type TeamBoard } from './bots';
 
 interface Client {
@@ -86,7 +86,24 @@ interface Fire {
   until: number;
   owner: number;
   team: number;
+  /** 从火焰中心上方多高算视线（见 fireReaches）：燃烧弹 0.45，油桶的火要高过桶顶 */
+  lift: number;
 }
+
+/** 地图上的一个油桶在本回合的状态（位置在 MAP.drums 里，下标一一对应） */
+interface DrumState {
+  hp: number;
+  /** 已经炸了（桶的残骸还在原地挡路） */
+  dead: boolean;
+  /** 耐久打光了：到这个 tick 爆炸；0 表示还没被引爆 */
+  boomAt: number;
+  /** 谁引爆的（爆炸和留下的火都算在他头上） */
+  by: number;
+  team: number;
+}
+
+/** 油桶顶上方一点：爆炸、火焰都从这里算有没有被墙挡住（桶自己的碰撞块不挡） */
+const drumTop = (i: number): Vec3 => [MAP.drums[i][0], MAP.drums[i][1] + DRUM.h + 0.2, MAP.drums[i][2]];
 
 export interface GameOptions {
   /** 每队用 AI 补齐到多少人；0 表示不要 AI */
@@ -197,10 +214,24 @@ export class Game {
   /** 两队 AI 各自共享的敌情和站位 */
   private boards: TeamBoard[] = [newBoard(), newBoard()];
   private liveAt = 0;
+  /** 油桶，和 MAP.drums 一一对应 */
+  private drums: DrumState[] = [];
+  /** 每口铜钟上一次被敲响的 tick */
+  private bellAt: number[] = [];
+  /** 本回合的沙尘暴：[开始 tick, 结束 tick]；没有为 null */
+  private storm: [number, number] | null = null;
 
   constructor(readonly mode: GameMode = 'bomb', opts: GameOptions = {}) {
     const bots = clampSize(opts.bots, 0);
     this.teamSize = [clampSize(opts.teamSize?.[0], bots), clampSize(opts.teamSize?.[1], bots)];
+    this.resetProps();
+  }
+
+  /** 新回合 / 换地图：油桶复原，沙尘暴取消 */
+  private resetProps() {
+    this.drums = MAP.drums.map(() => ({ hp: DRUM.hp, dead: false, boomAt: 0, by: 0, team: -1 }));
+    this.bellAt = MAP.bells.map(() => -9999);
+    this.storm = null;
   }
 
   roomInfo(): RoomInfo {
@@ -249,6 +280,7 @@ export class Game {
       this.smokes = [];
       this.fires = [];
       this.dmgLog.clear();
+      this.resetProps();
       this.boards = [newBoard(), newBoard()];
       this.history.fill(null);
     }
@@ -496,7 +528,10 @@ export class Game {
       bombDrop: drop ? [drop.x, drop.y, drop.z] : null,
       attackSite: this.attackSite,
       smokes: this.smokes.map((s) => ({ x: s.x, y: s.y + 1.2, z: s.z, r: WEAPONS[SMOKE].range * 0.9 })),
-      fires: this.fires.map((f) => ({ x: f.x, y: f.y, z: f.z, r: WEAPONS[INCENDIARY].range, team: f.team, owner: f.owner, until: f.until })),
+      fires: this.fires.map((f) => ({ x: f.x, y: f.y, z: f.z, r: WEAPONS[INCENDIARY].range, team: f.team, owner: f.owner, until: f.until, lift: f.lift })),
+      drums: MAP.drums.map((p, i) => ({ x: p[0], y: p[1], z: p[2], alive: !this.drums[i]?.dead })),
+      // 沙尘暴里 AI 也看不远
+      sight: STORM.sightNormal - (STORM.sightNormal - STORM.sight) * stormLevel(this.storm, this.tick),
       players,
     };
   }
@@ -568,6 +603,11 @@ export class Game {
           this.liveAt = t;
           this.phaseEnd = t + ROUND_TICKS;
           this.buyEnd = t + BUY_TICKS;
+          // 这一回合刮不刮沙尘暴、什么时候刮
+          if (MAP.storm && Math.random() < STORM.chance) {
+            const from = t + STORM.minDelay + Math.floor(Math.random() * (STORM.maxDelay - STORM.minDelay));
+            this.storm = [from, from + STORM.ticks];
+          }
           this.sendRound('live');
         }
         break;
@@ -613,6 +653,7 @@ export class Game {
     this.smokes = [];
     this.fires = [];
     this.dmgLog.clear();
+    this.resetProps();
     for (const c of this.joinedClients()) {
       if (c.state) c.state.inv[SLOT_BOMB] = -1;
       if (!c.alive || !c.inRound) {
@@ -660,6 +701,7 @@ export class Game {
     this.smokes = [];
     this.fires = [];
     this.dmgLog.clear();
+    this.resetProps();
     this.lastMvp = null;
     for (const c of this.joinedClients()) c.rKills = c.rDmg = 0;
     this.boards = [newBoard(), newBoard()];
@@ -885,8 +927,12 @@ export class Game {
       b: b ? [b.site, r3(b.x), r3(b.y), r3(b.z), b.at, b.defused ? 1 : b.exploded ? 2 : 0] : null,
       // 还没散的烟雾：[id, x, y, z, 消散 tick]（中途加入的人也能看到）
       sm: this.smokes.map((s) => [s.id, r3(s.x), r3(s.y), r3(s.z), s.until]),
-      // 还在烧的火：[id, x, y, z, 熄灭 tick]
-      fi: this.fires.map((f) => [f.id, r3(f.x), r3(f.y), r3(f.z), f.until]),
+      // 还在烧的火：[id, x, y, z, 熄灭 tick, 视线高度]
+      fi: this.fires.map((f) => [f.id, r3(f.x), r3(f.y), r3(f.z), f.until, f.lift]),
+      // 已经炸掉的油桶（MAP.drums 的下标）
+      dm: this.drums.flatMap((d, i) => (d.dead ? [i] : [])),
+      // 本回合的沙尘暴：[开始 tick, 结束 tick]
+      storm: this.storm,
       // 上一回合的 MVP：[id, 名字, 理由]
       mvp: this.phase === 'end' || this.phase === 'over' ? this.lastMvp : null,
       // 整场打完：所有人的数据，已按积分排好
@@ -967,6 +1013,9 @@ export class Game {
     }
 
     const hits = new Map<Client, { raw: number; zone: number }[]>();
+    /** 这一枪打在各个油桶上的伤害、打中的铜钟 */
+    const drumHits = new Map<number, number>();
+    const bellHits = new Set<number>();
     const pts: number[][] = [];
     let firstPoint: Vec3 | null = null;
     for (const d of dirs) {
@@ -992,6 +1041,12 @@ export class Game {
         pts.push([r3(end[0]), r3(end[1]), r3(end[2]), 1]);
       } else if (wall && wall.t === maxT) {
         pts.push([r3(end[0]), r3(end[1]), r3(end[2]), 2, ...wall.normal]);
+        // 打中的是不是油桶 / 铜钟（它们的碰撞块也在地图方块里，子弹停在上面）
+        const k = MAP.drums.findIndex((p) => Math.abs(end[0] - p[0]) <= DRUM.r + 1e-3 && Math.abs(end[2] - p[2]) <= DRUM.r + 1e-3 &&
+          end[1] >= p[1] - 1e-3 && end[1] <= p[1] + DRUM.h + 1e-3);
+        if (k >= 0) drumHits.set(k, (drumHits.get(k) ?? 0) + w.damage * Math.pow(w.falloff, maxT / 10));
+        const bell = MAP.bells.findIndex((p) => p.every((v, a) => Math.abs(end[a] - v) <= BELL.half + 1e-3));
+        if (bell >= 0) bellHits.add(bell);
       } else {
         pts.push([r3(end[0]), r3(end[1]), r3(end[2]), 0]);
       }
@@ -1009,6 +1064,8 @@ export class Game {
       this.damage(c, v, Math.max(1, Math.round(total)), head, weapon, firstPoint!);
     }
     this.broadcast({ t: 'fx', id: c.id, w: weapon, o: o.map(r3), p: pts }, c);
+    for (const [k, dmg] of drumHits) this.hitDrum(k, dmg, c.id, c.team);
+    for (const k of bellHits) this.ringBell(k, c);
     // 附近的敌方 AI 听到枪声会转头
     if (w.kind !== 'knife' && c.state) {
       for (const v of this.clients.values()) {
@@ -1125,12 +1182,18 @@ export class Game {
       }
       if ((f.until - this.tick) % NADE.fireEvery !== 0) continue;
       const owner = this.clients.get(f.owner) ?? null;
+      // 火里的油桶：烧一秒多就炸
+      this.drums.forEach((d, i) => {
+        const p = MAP.drums[i];
+        if (d.dead || Math.hypot(p[0] - f.x, p[2] - f.z) > w.range || Math.abs(p[1] - f.y) > 1.3) return;
+        if (!blockedByWorld([f.x, f.y + f.lift, f.z], drumTop(i))) this.hitDrum(i, dmg, f.owner, f.team);
+      });
       for (const v of [...this.clients.values()]) {
         const s = v.state;
         if (!v.joined || !v.alive || !v.inRound || !s) continue;
         if (v.team === f.team && v.id !== f.owner) continue;
         if (v.protectUntil > this.tick) continue;
-        if (!fireReaches([f.x, f.y, f.z], [s.x, s.y, s.z], w.range)) continue;
+        if (!fireReaches([f.x, f.y, f.z], [s.x, s.y, s.z], w.range, f.lift)) continue;
         const enemy = owner && owner !== v && owner.team !== v.team ? owner : null;
         if (enemy) this.credit(enemy, v, Math.min(dmg, v.hp));
         v.hp -= dmg;
@@ -1149,7 +1212,7 @@ export class Game {
       const g = fireGround(p);
       const ok = !!g && !this.smokes.some((s) => Math.hypot(s.x - g[0], s.y - g[1], s.z - g[2]) < WEAPONS[SMOKE].range);
       this.broadcast({ t: 'det', id: n.id, k: n.type, p: (g ?? p).map(r3), ok: ok ? 1 : 0 });
-      if (ok && g) this.fires.push({ id: n.id, x: g[0], y: g[1], z: g[2], until: this.tick + NADE.fireTicks, owner: n.owner, team: n.team });
+      if (ok && g) this.fires.push({ id: n.id, x: g[0], y: g[1], z: g[2], until: this.tick + NADE.fireTicks, owner: n.owner, team: n.team, lift: 0.45 });
       return;
     }
     this.broadcast({ t: 'det', id: n.id, k: n.type, p: p.map(r3) });
@@ -1182,31 +1245,104 @@ export class Game {
       }
       return;
     }
-    // 高爆手雷：伤到敌人和自己，不伤队友；被掩体挡住的部分不受伤
+    // 高爆手雷：伤到敌人和自己，不伤队友；被掩体挡住的部分不受伤。附近的油桶会被引爆
     const w = WEAPONS[HE];
-    const owner = this.clients.get(n.owner) ?? null;
+    this.blast(p, src, n.owner, n.team, w.range, w.damage, w.armorPen, HE);
+    this.shockDrums(src, w.range * 0.7, n.owner, n.team);
+  }
+
+  /**
+   * 一次爆炸（高爆手雷、油桶）：伤到引爆者的敌人和引爆者自己，不伤他的队友；被掩体挡住的部分不受伤。
+   * @param at 爆炸中心（算距离）
+   * @param src 从哪里看有没有被掩体挡住
+   * @param weapon 记在击杀信息里的武器编号
+   */
+  private blast(at: Vec3, src: Vec3, ownerId: number, team: number, radius: number, damage: number, armorPen: number, weapon: number) {
+    const owner = this.clients.get(ownerId) ?? null;
     for (const v of [...this.clients.values()]) {
       const s = v.state;
       if (!v.joined || !v.alive || !v.inRound || !s) continue;
-      if (v.team === n.team && v.id !== n.owner) continue;
+      if (v.team === team && v.id !== ownerId) continue;
       if (v.protectUntil > this.tick) continue;
       const h = s.crouch ? PHYS.crouchHeight : PHYS.standHeight;
       const center: Vec3 = [s.x, s.y + h * 0.5, s.z];
-      const d = Math.hypot(center[0] - n.x, center[1] - n.y, center[2] - n.z);
-      if (d >= w.range) continue;
+      const d = Math.hypot(center[0] - at[0], center[1] - at[1], center[2] - at[2]);
+      if (d >= radius) continue;
       let vis = 0;
       for (const y of [0.15, h * 0.55, h - 0.1]) if (!blockedByWorld(src, [s.x, s.y + y, s.z])) vis++;
       if (!vis) continue;
-      const raw = heDamage(w.damage, w.range, d) * (vis / 3);
-      const dmg = Math.round(this.absorb(s, raw, ZONE_BODY, w.armorPen));
+      const raw = heDamage(damage, radius, d) * (vis / 3);
+      const dmg = Math.round(this.absorb(s, raw, ZONE_BODY, armorPen));
       if (dmg < 1) continue;
       if (owner && owner !== v) {
-        this.damage(owner, v, dmg, false, HE, center);
+        this.damage(owner, v, dmg, false, weapon, center);
       } else {
         v.hp -= dmg;
-        this.send(v, { t: 'hurt', d: dmg, a: [r3(n.x), r3(n.z)] });
-        if (v.hp <= 0) this.kill(v, owner === v ? v : null, HE, false);
+        this.send(v, { t: 'hurt', d: dmg, a: [r3(at[0]), r3(at[2])] });
+        if (v.hp <= 0) this.kill(v, owner === v ? v : null, weapon, false);
       }
+    }
+  }
+
+  // ---------------------------------------------------------------- 油桶、铜钟
+
+  /** 油桶挨了一下（子弹、火烧）：耐久打光就在下一个 tick 爆炸，算在 by 头上 */
+  private hitDrum(i: number, dmg: number, by: number, team: number) {
+    const d = this.drums[i];
+    if (!d || d.dead || d.boomAt) return;
+    d.hp -= dmg;
+    if (d.hp > 0) return;
+    d.boomAt = this.tick + 1;
+    d.by = by;
+    d.team = team;
+  }
+
+  /** 爆炸波及的油桶：没被墙挡住的，稍后跟着炸（连环炸） */
+  private shockDrums(src: Vec3, radius: number, by: number, team: number) {
+    this.drums.forEach((d, i) => {
+      if (d.dead || d.boomAt) return;
+      const top = drumTop(i);
+      if (Math.hypot(top[0] - src[0], top[1] - src[1], top[2] - src[2]) >= radius || blockedByWorld(src, top)) return;
+      d.boomAt = this.tick + DRUM.chainTicks + Math.floor(Math.random() * 6);
+      d.by = by;
+      d.team = team;
+    });
+  }
+
+  private stepDrums() {
+    for (let i = 0; i < this.drums.length; i++) {
+      const d = this.drums[i];
+      if (!d.dead && d.boomAt && this.tick >= d.boomAt) this.explodeDrum(i);
+    }
+  }
+
+  /** 油桶爆炸：一次小一号的手雷爆炸，然后在原地留下一片火（落在烟雾里就没有火） */
+  private explodeDrum(i: number) {
+    const d = this.drums[i];
+    const p = MAP.drums[i];
+    d.dead = true;
+    d.boomAt = 0;
+    const center: Vec3 = [p[0], p[1] + DRUM.h * 0.5, p[2]];
+    const src = drumTop(i);
+    let fid = 0;
+    if (!this.smokes.some((s) => Math.hypot(s.x - p[0], s.y - p[1], s.z - p[2]) < WEAPONS[SMOKE].range)) {
+      fid = this.nextNadeId++;
+      this.fires.push({ id: fid, x: p[0], y: p[1], z: p[2], until: this.tick + DRUM.fireTicks, owner: d.by, team: d.team, lift: DRUM.h + 0.2 });
+    }
+    this.broadcast({ t: 'dx', i, p: center.map(r3), fid, fu: this.tick + DRUM.fireTicks });
+    this.blast(center, src, d.by, d.team, DRUM.radius, DRUM.damage, DRUM.armorPen, DRUM_KILL);
+    this.shockDrums(src, DRUM.radius * 0.75, d.by, d.team);
+  }
+
+  /** 铜钟被打中：全场都听得到。远处的敌方 AI 会朝钟的方向看（声东击西） */
+  private ringBell(i: number, by: Client) {
+    if (this.tick - this.bellAt[i] < BELL.gapTicks) return;
+    this.bellAt[i] = this.tick;
+    const p = MAP.bells[i];
+    this.broadcast({ t: 'bell', i });
+    for (const v of this.clients.values()) {
+      if (!v.bot || !v.alive || !v.state || v.team === by.team) continue;
+      if ((v.state.x - p[0]) ** 2 + (v.state.z - p[2]) ** 2 < 45 * 45) v.bot.alert(p[0], p[2], v.state, this.tick);
     }
   }
 
@@ -1224,7 +1360,7 @@ export class Game {
       killer.kills++;
       killer.rKills++;
       if (head) killer.headshots++;
-      if (this.phase !== 'warmup') this.addMoney(killer, WEAPONS[weapon].killReward, `击杀（${WEAPONS[weapon].name}）`);
+      if (this.phase !== 'warmup') this.addMoney(killer, WEAPONS[weapon]?.killReward ?? DRUM.killReward, `击杀（${weaponName(weapon)}）`);
     }
     // 助攻：击杀者以外，对他造成伤害最多（而且够多）的那个敌人
     let assist: Client | null = null;
@@ -1404,6 +1540,7 @@ export class Game {
     this.stepBots();
     this.stepNades();
     this.stepFires();
+    this.stepDrums();
     this.stepDrops();
     this.recordHistory();
     if (t % SNAPSHOT_EVERY === 0) this.sendSnapshots();
