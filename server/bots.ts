@@ -116,6 +116,13 @@ const wrap = (a: number) => {
 };
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 const yawTo = (dx: number, dz: number) => Math.atan2(-dx, -dz);
+/** 平面距离在 r 以内，而且在同一层（p 带着高度时）：桥上的人不算「到了」桥下的点 */
+const reached = (p: P2, s: PlayerState, r: number) =>
+  Math.hypot(p[0] - s.x, p[1] - s.z) < r && (p[2] === undefined || Math.abs(p[2] - s.y) < 1.5);
+/** 炸弹点地面的高度 */
+const siteY = (k: number) => MAP.bombSites[k]?.y ?? 0;
+/** 炸弹点的标记位置（带高度） */
+const siteMark = (k: number): P2 => [MAP.bombSites[k].mark[0], MAP.bombSites[k].mark[1], siteY(k)];
 
 // ---------------------------------------------------------------- 难度
 
@@ -188,7 +195,7 @@ function pickHold(spec: HoldSpec, claims: Map<number, P2>, id: number, prev: P2 
   for (let k = 0; k < 26; k++) {
     const p = randomPointNear(spec.center[0], spec.center[1], spec.radius);
     if (!p) continue;
-    const y = groundAt(p[0], p[1]);
+    const y = p[2] ?? groundAt(p[0], p[1]);
     if (Number.isNaN(y)) continue;
     const eye: Vec3 = [p[0], y + 1.5, p[1]];
     let score = Math.random() * 1.5;
@@ -196,7 +203,7 @@ function pickHold(spec: HoldSpec, claims: Map<number, P2>, id: number, prev: P2 
     for (const wp of spec.watch) {
       const d = Math.hypot(wp[0] - p[0], wp[1] - p[1]);
       if (d < 4) continue;
-      const wy = groundAt(wp[0], wp[1]);
+      const wy = groundAt(wp[0], wp[1], wp[2]);
       if (blockedByWorld(eye, [wp[0], (Number.isNaN(wy) ? 0 : wy) + 1.4, wp[1]])) continue;
       // 手里的枪打不了那么远：这个方向只会让自己挨打
       if (d > sight) score -= 2;
@@ -205,7 +212,7 @@ function pickHold(spec: HoldSpec, claims: Map<number, P2>, id: number, prev: P2 
     // 能架住一两个方向最好；四面漏风的位置反而危险
     score += Math.min(vis.length, 2) * 2.5 - Math.max(0, vis.length - 2) * 1.2;
     if (spec.must) score += blockedByWorld(eye, spec.must) ? -4 : 3;
-    if (nearWall(p[0], p[1])) score += 2;
+    if (nearWall(p[0], p[1], y)) score += 2;
     for (const [oid, c] of claims) if (oid !== id && Math.hypot(c[0] - p[0], c[1] - p[1]) < 3) score -= 5;
     if (prev && Math.hypot(prev[0] - p[0], prev[1] - p[1]) < 6) score -= 5;
     if (score > bestScore) {
@@ -644,7 +651,7 @@ export class BotBrain {
   /** 往左（-1）/ 右（+1）横移 len 米会不会撞墙、掉下去 */
   private sideClear(s: PlayerState, dir: number, len = 1.2): boolean {
     const rx = Math.cos(this.aimYaw) * dir, rz = -Math.sin(this.aimYaw) * dir;
-    return canWalk(s.x, s.z, s.x + rx * len, s.z + rz * len);
+    return canWalk(s.x, s.z, s.x + rx * len, s.z + rz * len, s.y);
   }
 
   /** 到时间了或者这边走不通了，就换一个横移方向 */
@@ -770,14 +777,14 @@ export class BotBrain {
       for (let k = 0; k < 12; k++) {
         const a = (k / 12) * TAU;
         const x = s.x + Math.cos(a) * r, z = s.z + Math.sin(a) * r;
-        const y = groundAt(x, z);
-        if (Number.isNaN(y) || Math.abs(y - s.y) > 1 || !canWalk(s.x, s.z, x, z)) continue;
+        const y = groundAt(x, z, s.y);
+        if (Number.isNaN(y) || Math.abs(y - s.y) > 1 || !canWalk(s.x, s.z, x, z, s.y)) continue;
         if (!blockedByWorld([x, y + 1.5, z], from) || !blockedByWorld([x, y + 0.9, z], from)) continue;
         // 同样远的掩体里挑离敌人远的
         const d = -Math.hypot(x - threat[0], z - threat[2]);
         if (d < bestD) {
           bestD = d;
-          best = [x, z];
+          best = [x, z, y];
         }
       }
       if (best) return best;
@@ -817,7 +824,7 @@ export class BotBrain {
       const base = d > 0.2 ? Math.atan2(dz, dx) : me.id;
       for (const off of [0, 0.8, -0.8, 1.5, -1.5]) {
         const ax = Math.cos(base + off), az = Math.sin(base + off);
-        if (!canWalk(s.x, s.z, s.x + ax * 1.5, s.z + az * 1.5)) continue;
+        if (!canWalk(s.x, s.z, s.x + ax * 1.5, s.z + az * 1.5, s.y)) continue;
         this.steer(cmd, ax, az);
         cmd.b &= ~(BTN.CROUCH | BTN.WALK);
         return;
@@ -901,7 +908,7 @@ export class BotBrain {
       const smokePending = sm && this.entrySmokeTries < 4 && t - board.smokeAt > 600 && d > 12;
       if (fl && !this.entryFlashTried && !smokePending && d < 22 && d > 5 && t - board.flashAt > 150) {
         this.entryFlashTried = true;
-        let at: Vec3 = [mark[0], 1.6, mark[1]];
+        let at: Vec3 = [mark[0], siteY(k) + 1.6, mark[1]];
         let fresh = 300;
         for (const sp of board.spots.values()) {
           if (t - sp.tick < fresh && Math.hypot(sp.x - mark[0], sp.z - mark[1]) < 16) {
@@ -954,7 +961,8 @@ export class BotBrain {
       }
       if (!choke) return;
       this.entrySmokeTries++;
-      if (tryPlan(SMOKE, [choke[0], 0.2, choke[1]])) {
+      const chokeY = groundAt(choke[0], choke[1], choke[2]);
+      if (tryPlan(SMOKE, [choke[0], (Number.isNaN(chokeY) ? choke[2] ?? 0 : chokeY) + 0.2, choke[1]])) {
         board.smokeAt = t;
         this.entrySmokeTries = 9;
       }
@@ -1060,7 +1068,7 @@ export class BotBrain {
   private tryPlant(s: PlayerState, w: BotWorld, enemyVisible: boolean, cmd: BotCmd): boolean {
     if (w.mode !== 'bomb' || s.inv[SLOT_BOMB] !== BOMB || w.phase !== 'live' || w.bomb) return false;
     if (bombSiteAt(s.x, s.z) < 0 || !this.plantSpot) return false;
-    if (Math.hypot(this.plantSpot[0] - s.x, this.plantSpot[1] - s.z) > 1.2) return false;
+    if (!reached(this.plantSpot, s, 1.2)) return false;
     if (enemyVisible && s.plant < PLANT_TICKS * 0.4) return false;
     this.plan = null;
     cmd.w = SLOT_BOMB;
@@ -1084,7 +1092,7 @@ export class BotBrain {
     if ((anchor || free) && this.lastSeen) {
       const age = t - this.lastSeenAt;
       const d = Math.hypot(this.lastSeen[0] - s.x, this.lastSeen[2] - s.z);
-      if (age > 20 && age < 300 && d < (anchor ? 13 : 30)) return { kind: 'hunt', at: [this.lastSeen[0], this.lastSeen[2]] };
+      if (age > 20 && age < 300 && d < (anchor ? 13 : 30)) return { kind: 'hunt', at: [this.lastSeen[0], this.lastSeen[2], this.lastSeen[1]] };
     }
     if (free) {
       const sweep = k === 'sweep';
@@ -1096,7 +1104,7 @@ export class BotBrain {
         best = sp;
         bestAge = age;
       }
-      if (best) return { kind: 'support', at: [best.x, best.z] };
+      if (best) return { kind: 'support', at: [best.x, best.z, best.y] };
     }
     return base;
   }
@@ -1112,7 +1120,7 @@ export class BotBrain {
       if (w.bomb) {
         // 下包之后：在看得到炸弹的位置架着回防路线
         const b = w.bomb;
-        return { kind: 'guard', hold: { center: [b.x, b.z], radius: 10, watch: hints(siteNear(b.x, b.z)).atkWatch, must: [b.x, b.y + 0.3, b.z] } };
+        return { kind: 'guard', hold: { center: [b.x, b.z, b.y], radius: 10, watch: hints(siteNear(b.x, b.z)).atkWatch, must: [b.x, b.y + 0.3, b.z] } };
       }
       const k = Math.min(w.attackSite, sites.length - 1);
       const carrying = s.inv[SLOT_BOMB] === BOMB;
@@ -1124,7 +1132,7 @@ export class BotBrain {
       let via: P2 | null = null;
       while (this.viaI < route.length) {
         const wp = route[this.viaI];
-        const passed = bombSiteAt(s.x, s.z) === k || Math.hypot(wp[0] - s.x, wp[1] - s.z) < 3.5 ||
+        const passed = bombSiteAt(s.x, s.z) === k || reached(wp, s, 3.5) ||
           dMark < Math.hypot(wp[0] - mark[0], wp[1] - mark[1]) - 2;
         if (!passed) {
           via = wp;
@@ -1133,7 +1141,7 @@ export class BotBrain {
         this.viaI++;
       }
       if (carrying) {
-        this.plantSpot ??= randomPointIn(sites[k].zone) ?? [sites[k].mark[0], sites[k].mark[1]];
+        this.plantSpot ??= randomPointIn(sites[k].zone, siteY(k)) ?? siteMark(k);
         if (via) return { kind: 'via', at: via };
         return { kind: 'plant', at: this.plantSpot };
       }
@@ -1145,10 +1153,10 @@ export class BotBrain {
           if (o.team !== me.team || o.id === me.id) continue;
           if (Math.hypot(w.bombDrop[0] - o.x, w.bombDrop[2] - o.z) < d - 0.5) nearest = false;
         }
-        if (nearest || d < 10) return { kind: 'fetch', at: [w.bombDrop[0], w.bombDrop[2]] };
+        if (nearest || d < 10) return { kind: 'fetch', at: [w.bombDrop[0], w.bombDrop[2], w.bombDrop[1]] };
       }
       if (via) return { kind: 'via', at: via };
-      return { kind: 'site', hold: { center: sites[k].mark, radius: 8, watch: hints(k).atkWatch } };
+      return { kind: 'site', hold: { center: siteMark(k), radius: 8, watch: hints(k).atkWatch } };
     }
 
     if (w.bomb) {
@@ -1160,8 +1168,8 @@ export class BotBrain {
         if (o.team !== me.team || o.id === me.id) continue;
         if (Math.hypot(b.x - o.x, b.z - o.z) < d - 0.5) closer++;
       }
-      if (closer === 0 || d > 13) return { kind: 'retake', at: [b.x, b.z] };
-      return { kind: 'cover', hold: { center: [b.x, b.z], radius: 8, watch: [[b.x, b.z], ...hints(siteNear(b.x, b.z)).defWatch], must: [b.x, b.y + 0.3, b.z] } };
+      if (closer === 0 || d > 13) return { kind: 'retake', at: [b.x, b.z, b.y] };
+      return { kind: 'cover', hold: { center: [b.x, b.z, b.y], radius: 8, watch: [[b.x, b.z, b.y], ...hints(siteNear(b.x, b.z)).defWatch], must: [b.x, b.y + 0.3, b.z] } };
     }
 
     // 开局站位：两人守 A、两人守 B、一人在中路机动
@@ -1194,7 +1202,7 @@ export class BotBrain {
       if (quiet) return { kind: 'sweep' };
       return { kind: 'mid', hold: MAP.ai.mid };
     }
-    return { kind: `hold${home}`, hold: { center: sites[home].mark, radius: 9, watch: hints(home).defWatch } };
+    return { kind: `hold${home}`, hold: { center: siteMark(home), radius: 9, watch: hints(home).defWatch } };
   }
 
   /** 搜点：挑一个有点距离、最近没去过的位置；有敌情就往敌情那边靠 */
@@ -1253,7 +1261,7 @@ export class BotBrain {
         this.holdUntil = t + Math.round(rnd(1500, 2700));
       }
     }
-    let arrived = !!this.goal && Math.hypot(this.goal[0] - s.x, this.goal[1] - s.z) < 0.7;
+    let arrived = !!this.goal && reached(this.goal, s, 0.7);
     // 守了一阵该换位置了 / 这个点搜完了
     const expired = arrived && !task.at && this.holdUntil > 0 && t >= this.holdUntil;
     if (task.kind !== this.goalKind || !this.goal || expired) {
@@ -1279,10 +1287,10 @@ export class BotBrain {
       this.repathAt = 0;
       this.stuckCount = 0;
       arrived = false;
-    } else if (task.at && (task.at[0] !== this.goal[0] || task.at[1] !== this.goal[1])) {
+    } else if (task.at && (task.at[0] !== this.goal[0] || task.at[1] !== this.goal[1] || task.at[2] !== this.goal[2])) {
       this.goal = task.at;
       this.repathAt = Math.min(this.repathAt, t + 20);
-      arrived = Math.hypot(this.goal[0] - s.x, this.goal[1] - s.z) < 0.7;
+      arrived = reached(this.goal, s, 0.7);
     }
     if (arrived && task.kind === 'hunt') {
       // 搜过了没人，回去干正事
@@ -1301,20 +1309,20 @@ export class BotBrain {
       if (pathCount < 2) {
         pathCount++;
         this.repathAt = t + Math.round(rnd(90, 150));
-        this.path = findPath(s.x, s.z, goal[0], goal[1]) ?? [goal];
+        this.path = findPath(s.x, s.z, goal[0], goal[1], s.y, goal[2]) ?? [goal];
         this.pathI = 0;
       } else if (this.repathAt === 0) {
         // 换了目的地但这一 tick 轮不到自己寻路：先别按旧路线走
-        this.path = [[s.x, s.z]];
+        this.path = [[s.x, s.z, s.y]];
         this.pathI = 0;
       }
     }
-    while (this.pathI < this.path.length - 1 && Math.hypot(this.path[this.pathI][0] - s.x, this.path[this.pathI][1] - s.z) < 0.45) this.pathI++;
+    while (this.pathI < this.path.length - 1 && reached(this.path[this.pathI], s, 0.45)) this.pathI++;
     const wp = this.path[this.pathI] ?? goal;
     const dx = wp[0] - s.x, dz = wp[1] - s.z;
     const dist = Math.hypot(dx, dz);
     const goalDist = Math.hypot(goal[0] - s.x, goal[1] - s.z);
-    const atGoal = goalDist < 0.6;
+    const atGoal = reached(goal, s, 0.6);
 
     // ---- 进攻方开局头几秒、还在离交火线很远的地方：拿刀跑得快，快到交火距离前换回枪 ----
     let calm = t - this.dangerAt > 360 && t - this.lastSeenAt > 360 && w.phase !== 'freeze';

@@ -842,9 +842,9 @@ export class ContactShadows {
   private pos: number[] = [];
   private uv: number[] = [];
 
-  /** 从墙脚线 a-b 向 n 方向延伸 reach 米的条带 */
-  band(ax: number, az: number, bx: number, bz: number, nx: number, nz: number, reach: number) {
-    const y = 0.006;
+  /** 从墙脚线 a-b 向 n 方向延伸 reach 米的条带；base 是所在地面的高度 */
+  band(ax: number, az: number, bx: number, bz: number, nx: number, nz: number, reach: number, base = 0) {
+    const y = base + 0.006;
     const p = [[ax, az, 0], [bx, bz, 0], [bx + nx * reach, bz + nz * reach, 1], [ax + nx * reach, az + nz * reach, 1]];
     // 三角形要朝上
     const up = (p[1][1] - p[0][1]) * (p[3][0] - p[0][0]) - (p[1][0] - p[0][0]) * (p[3][1] - p[0][1]) > 0;

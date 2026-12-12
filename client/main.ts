@@ -26,7 +26,7 @@ const MIN_SIZE = 1;
 const MAX_SIZE = 8;
 const MAP_BLURB: Record<string, string> = {
   depot: '北仓库 · 中庭 · 南货场',
-  desert: '砂岩街巷 · 拱门 · 集市',
+  desert: '上下两层 · 石桥 · 斜坡',
 };
 /** 换图重新载入页面后自动进入游戏 */
 const AUTOJOIN_KEY = 'blockfront.autojoin';

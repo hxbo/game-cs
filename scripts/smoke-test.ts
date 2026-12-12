@@ -9,7 +9,7 @@ import {
   ROUND_END_TICKS, ROUNDS_TO_WIN, SIDE_ATTACK, SIDE_DEFEND, START_MONEY, WIN_REWARD,
 } from '../shared/constants';
 import { MAP, bombSiteAt, setMap } from '../shared/map';
-import { ZONE_BODY, ZONE_HEAD, ZONE_LEGS, overlapsAny, raycastPlayer } from '../shared/physics';
+import { ZONE_BODY, ZONE_HEAD, ZONE_LEGS, overlapsAny, raycastPlayer, sweepAxis } from '../shared/physics';
 import {
   MOVE_ACCURATE, VIEW_RECOIL_TRACK, computeSpread, copyPlayerState, createPlayerState, giveWeapon, stepPlayer,
   type InputCmd, type PlayerState, type SimEvent,
@@ -20,7 +20,7 @@ import {
 } from '../shared/grenade';
 import { Game } from '../server/game';
 import { BotBrain, newBoard, setBotDifficulty, solveThrow } from '../server/bots';
-import { canWalk, findPath, groundAt, nearWall, walkableCells } from '../server/nav';
+import { canWalk, findPath, groundAt, layersAt, nearWall, walkableCells } from '../server/nav';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail = '') {
@@ -866,29 +866,100 @@ function desertTests() {
   }));
   check('出生点没有卡在物体里，都在本队购买区内', stuck === 0 && outside === 0 && MAP.spawns[0].length >= 8 && MAP.spawns[1].length >= 8, `${stuck} 处重叠，${outside} 个在外面`);
   check('寻路网格按新地图重建', walkableCells() > 9000, `${walkableCells()} 格`);
+  // 碰撞的粗筛（按格子分桶）和逐个检查全部方块，结果必须一模一样
+  {
+    const brute = MAP.boxes.slice(0, 20), rest = MAP.boxes.slice(20);
+    let diff = 0;
+    let seed = 12345;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    for (let i = 0; i < 20000; i++) {
+      const x = (rnd() * 2 - 1) * 33, y = rnd() * 8 - 0.5, z = (rnd() * 2 - 1) * 33;
+      const hw = 0.05 + rnd() * 0.4, hh = 0.1 + rnd() * 1.8;
+      const mn = [x - hw, y, z - hw], mx = [x + hw, y + hh, z + hw];
+      const axis = Math.floor(rnd() * 3), d = (rnd() * 2 - 1) * 3;
+      // 不分桶的做法：把方块拆成两个小于分桶门槛的数组，各算一次取更受限的结果
+      const a = sweepAxis(brute, mn, mx, axis, d), b = sweepAxis(rest.slice(0, 20), mn, mx, axis, d);
+      let want = d > 0 ? Math.min(a, b) : Math.max(a, b);
+      for (let k = 20; k < rest.length; k += 20) {
+        const c = sweepAxis(rest.slice(k, k + 20), mn, mx, axis, d);
+        want = d > 0 ? Math.min(want, c) : Math.max(want, c);
+      }
+      if (sweepAxis(MAP.boxes, mn, mx, axis, d) !== want) diff++;
+      const ov = overlapsAny(brute, mn, mx) || [0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220].some((k) => k < rest.length && overlapsAny(rest.slice(k, k + 20), mn, mx));
+      if (overlapsAny(MAP.boxes, mn, mx) !== ov) diff++;
+    }
+    check('碰撞粗筛和逐个检查的结果完全一致（2 万次随机移动）', diff === 0 && MAP.boxes.length > 100 && MAP.boxes.length <= 260, `${diff} 次不一致，共 ${MAP.boxes.length} 个方块`);
+  }
   let unreachable = 0;
   for (const side of MAP.spawns) for (const sp of side) for (const site of MAP.bombSites) {
-    if (!findPath(sp.x, sp.z, site.mark[0], site.mark[1])) unreachable++;
+    if (!findPath(sp.x, sp.z, site.mark[0], site.mark[1], sp.y, site.y ?? 0)) unreachable++;
   }
   check('两队所有出生点都能走到 A 点和 B 点', unreachable === 0, `${unreachable} 条走不通`);
   const sp0 = MAP.spawns[0][4];
-  check('高台（2 米高）能沿台阶走上去，从墙上的豁口穿到东边', groundAt(4, -10) === 2 && groundAt(8.5, -10) === 2 &&
-    !!findPath(sp0.x, sp0.z, 4, -10) && !!findPath(4, -10, 8.5, -10) && !!findPath(8.5, -10, 13, 3));
-  check('暗道、小巷、小院都走得通', [[-13, 23], [-17, 28], [-4, -18], [1, 20]].every(([x, z]) => !!findPath(sp0.x, sp0.z, x, z)));
+  const U = 3;
+  check('上层：北街、小巷、A 点、桥面、城墙走道都在 3 米高', [[0, -28], [-4, -18], [13, -23], [6.5, 0], [6.5, 22], [-1, -11.5], [11, -11.5]]
+    .every(([x, z]) => groundAt(x, z, U) === U) && MAP.bombSites[0].y === U);
+  check('桥洞和城墙门洞是上下两层：上面走人，下面也走人',
+    [[6.5, -4], [6.5, 6], [6.5, 17]].every(([x, z]) => layersAt(x, z).join() === '0,3') && layersAt(6.5, 1).join() === '3' && layersAt(0, 0).join() === '0',
+    `${layersAt(6.5, -4)} / ${layersAt(6.5, 6)} / ${layersAt(6.5, 17)}`);
+  const lenOf = (path: [number, number, number?][] | null, x0: number, z0: number) => {
+    if (!path) return NaN;
+    let d = 0, px = x0, pz = z0;
+    for (const q of path) {
+      d += Math.hypot(q[0] - px, q[1] - pz);
+      [px, pz] = q;
+    }
+    return d;
+  };
+  const up = findPath(6.5, -4, 6.5, -4, 0, U);
+  check('从桥洞里到正上方的桥面要绕坡道上去（不会把两层当成一层）', lenOf(up, 6.5, -4) > 15 && Math.abs(up![up!.length - 1][2]! - U) < 0.01, `要走 ${lenOf(up, 6.5, -4).toFixed(0)} 米`);
+  check('桥上到 A 点、城墙走道一路都在上层', [findPath(6.5, 0, 13, -23, U, U), findPath(6.5, 0, 6.5, 22, U, U)]
+    .every((path) => !!path && path.every((q) => q[2]! > 2.5)));
+  check('进攻方出生点能走上大坡、上桥、上城墙；防守方能从坡上 A 点',
+    !!findPath(sp0.x, sp0.z, -10, -27, 0, U) && !!findPath(sp0.x, sp0.z, 6.5, 0, 0, U) && !!findPath(sp0.x, sp0.z, 6.5, 22, 0, U) &&
+    !!findPath(28.5, -3, 13, -23, 0, U));
+  check('暗道、小院、桥洞下面都走得通', [[-13, 23], [-17, 28], [1, 20], [6.5, -4], [6.5, 6], [14, 0]].every(([x, z]) => !!findPath(sp0.x, sp0.z, x, z, 0, 0)));
+  // 真人的移动：按住前进一路走上大坡，站到北街上；过桥不掉下去；从桥洞里穿过去一直在地面
+  {
+    const walk = (x: number, y: number, z: number, yaw: number, ticks: number) => {
+      const st = createPlayerState({ x, y, z, yaw }, 0, 800);
+      let top = y, low = y;
+      for (let i = 0; i < ticks; i++) {
+        stepPlayer(st, { ...idle, seq: i + 1, b: BTN.FWD, yaw }, 1, null);
+        top = Math.max(top, st.y);
+        low = Math.min(low, st.y);
+      }
+      return { st, top, low };
+    };
+    const E = -Math.PI / 2, S = Math.PI;
+    const a = walk(-25, 0, -25.6, E, 60 * 4);
+    check('按住前进能直接走上大坡，到坡顶正好是上层的高度', a.st.x > -12 && Math.abs(a.st.y - U) < 1e-6 && a.st.onGround, `x ${a.st.x.toFixed(1)} y ${a.st.y.toFixed(2)}`);
+    const b = walk(6.5, U, -9, S, 60 * 4);
+    check('从桥北头走到南头不会掉下去', b.st.z > 10 && b.low > U - 1e-6, `z ${b.st.z.toFixed(1)}，最低 ${b.low.toFixed(2)}`);
+    const c = walk(2, 0, -3.4, E, 60 * 2);
+    check('从桥洞里穿过去一直在地面上', c.st.x > 10 && c.top < 1e-6, `x ${c.st.x.toFixed(1)}，最高 ${c.top.toFixed(2)}`);
+    const d = walk(3.75, 0, 27.5, 0, 60 * 2);
+    check('小院的坡能一路走到坡顶的平台（和城墙走道一样高）', Math.abs(d.top - U) < 1e-6, `最高 ${d.top.toFixed(2)}`);
+  }
   let los = 0;
   for (const a of MAP.spawns[0]) for (const b of MAP.spawns[1]) if (!blockedByWorld([a.x, 1.65, a.z], [b.x, 1.65, b.z])) los++;
   check('两队出生点之间没有直接视线', los === 0, `${los} 对能互相看见`);
   // 给 AI 的提示都落在能走的地方
   let badHint = 0;
-  for (const h of MAP.ai.sites) for (const p of [...h.defWatch, ...h.atkWatch, ...h.main, ...h.flank]) if (Number.isNaN(groundAt(p[0], p[1]))) badHint++;
-  for (const p of MAP.ai.sweep) if (Number.isNaN(groundAt(p[0], p[1]))) badHint++;
+  // 写了高度的提示点，那一层要真的能走
+  const hintOk = (p: [number, number, number?]) => {
+    const g = groundAt(p[0], p[1], p[2]);
+    return !Number.isNaN(g) && (p[2] === undefined || Math.abs(g - p[2]) < 0.6);
+  };
+  for (const h of MAP.ai.sites) for (const p of [...h.defWatch, ...h.atkWatch, ...h.main, ...h.flank]) if (!hintOk(p)) badHint++;
+  for (const p of [...MAP.ai.sweep, ...MAP.ai.mid.watch, MAP.ai.mid.center]) if (!hintOk(p)) badHint++;
   check('AI 的站位 / 路线提示都在能走的位置上', badHint === 0, `${badHint} 个不行`);
   // 进点烟雾：从主路上进点前的位置扔得到
-  const smokeFrom = (from: [number, number], k: number) => {
-    const st = createPlayerState({ x: from[0], y: 0, z: from[1], yaw: 0 }, 0, 800);
+  const smokeFrom = (from: [number, number, number], k: number) => {
+    const st = createPlayerState({ x: from[0], y: from[2], z: from[1], yaw: 0 }, 0, 800);
     return MAP.ai.sites[k].smokes.some((sm) => !!solveThrow(st, SMOKE, sm));
   };
-  check('AI 从北街 / 小院能把进点烟雾扔到位', smokeFrom([3, -29.5], 0) && smokeFrom([3, 19], 1));
+  check('AI 从北街 / 小院能把进点烟雾扔到位', smokeFrom([3, -29.5, U], 0) && smokeFrom([2, 17, 0], 1));
 
   // 带包的 AI 从出生点出发，沿主路（A 走北街，B 走暗道）走到炸弹点并安放
   for (const k of [0, 1]) {

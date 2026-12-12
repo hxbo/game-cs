@@ -29,6 +29,30 @@ export function surfaceAt(p: Vec3, n: Vec3): Surface {
   return best ? SURFACE[best] : 'concrete';
 }
 
+/**
+ * 命中点 p（法线 n）如果落在某个斜坡的小台阶上，返回它在坡面上对应的位置和坡面法线；
+ * 打在斜坡侧面、或者不在斜坡上，返回 null。
+ */
+function rampSurface(p: Vec3, n: Vec3): [Vec3, Vec3] | null {
+  for (const r of MAP.ramps) {
+    if (p[0] < r.min[0] - 0.01 || p[0] > r.max[0] + 0.01 || p[2] < r.min[2] - 0.01 || p[2] > r.max[2] + 0.01) continue;
+    const alongX = r.up[0] === 'x';
+    // 打在侧面：侧面本来就是平的，不用动
+    if (Math.abs(n[alongX ? 2 : 0]) > 0.5) continue;
+    const len = alongX ? r.max[0] - r.min[0] : r.max[2] - r.min[2];
+    const rise = r.max[1] - r.min[1];
+    const d = alongX ? p[0] - r.min[0] : p[2] - r.min[2];
+    const sign = r.up[1] === '+' ? 1 : -1;
+    const s = Math.max(0, Math.min(1, (sign > 0 ? d : len - d) / len));
+    const y = r.min[1] + rise * s;
+    if (Math.abs(p[1] - y) > 0.3) continue;
+    const k = Math.hypot(rise, len);
+    const normal: Vec3 = alongX ? [(-rise * sign) / k, len / k, 0] : [0, len / k, (-rise * sign) / k];
+    return [[p[0], y, p[2]], normal];
+  }
+  return null;
+}
+
 /** 各材质的烟尘颜色和碎屑颜色 */
 const DUST: Record<Surface, { puff: [number, number, number]; chip: [number, number, number] }> = {
   concrete: { puff: [0.9, 0.88, 0.84], chip: [0.6, 0.58, 0.55] },
@@ -181,6 +205,9 @@ export class Effects {
 
   /** 子弹打在墙上：弹孔 + 一团烟尘 + 碎屑；金属上会迸出火花 */
   impact(p: Vec3, n: Vec3, surface: Surface = 'concrete') {
+    // 打在斜坡上：碰撞用的是看不见的小台阶，把弹着点挪到画出来的坡面上
+    const onRamp = rampSurface(p, n);
+    if (onRamp) [p, n] = onRamp;
     const m = this.decals[this.decalIdx];
     this.decalIdx = (this.decalIdx + 1) % MAX_DECALS;
     m.position.set(p[0] + n[0] * 0.002, p[1] + n[1] * 0.002, p[2] + n[2] * 0.002);

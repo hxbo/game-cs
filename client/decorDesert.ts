@@ -1,7 +1,7 @@
 // 沙漠小镇的纯装饰：墙顶压顶和垛口、墙脚、高窗和木椽头、摊位的布棚、水井架、板车轮子、棕榈树、
 // 枯草、地面污渍，以及墙外的土房子、圆顶和塔楼。都不参与碰撞：贴墙的东西在人身高度内最多凸出几厘米。
 import * as THREE from 'three';
-import { MAP, type Box } from '../shared/map';
+import { MAP, isResting, type Box } from '../shared/map';
 import { Batch, ContactShadows, DecalBuilder, Grass, V, aabb, cyl, twoSided, v3, type MatName } from './decor';
 import type { Surfaces, SurfaceName } from './materials';
 import { DECAL, makeTextTexture, rand } from './textures';
@@ -20,6 +20,40 @@ function insideBox(x: number, z: number, m: number): boolean {
     if (x > b.min[0] - m && x < b.max[0] + m && z > b.min[2] - m && z < b.max[2] + m) return true;
   }
   return false;
+}
+
+/** (x, z) 处有没有顶面在高度 y 的方块（上层的地面） */
+function floorAt(x: number, z: number, y: number): boolean {
+  for (const b of MAP.boxes) {
+    if (Math.abs(b.max[1] - y) > 0.02) continue;
+    if (x > b.min[0] && x < b.max[0] && z > b.min[2] && z < b.max[2]) return true;
+  }
+  return false;
+}
+
+/**
+ * 方块四周墙脚的接触阴影。落在地面上的方块四周都画；
+ * 落在上层的（平台、桥上的护墙和箱子）只画外面还有地面的那几段，免得阴影悬在半空。
+ */
+function contactAround(contact: ContactShadows, b: Box, reach: number) {
+  const [x0, y0, z0] = b.min, [x1, , z1] = b.max;
+  if (y0 <= 0.01) {
+    contact.around(b, reach);
+    return;
+  }
+  const sides: [number, number, number, number, number, number][] = [
+    [x0, z0, x1, z0, 0, -1], [x0, z1, x1, z1, 0, 1], [x0, z0, x0, z1, -1, 0], [x1, z0, x1, z1, 1, 0],
+  ];
+  for (const [ax, az, bx, bz, nx, nz] of sides) {
+    const len = Math.hypot(bx - ax, bz - az);
+    const n = Math.max(1, Math.round(len / 1.5));
+    for (let k = 0; k < n; k++) {
+      const sx = ax + ((bx - ax) * k) / n, sz = az + ((bz - az) * k) / n;
+      const ex = ax + ((bx - ax) * (k + 1)) / n, ez = az + ((bz - az) * (k + 1)) / n;
+      if (!floorAt((sx + ex) / 2 + nx * reach * 0.6, (sz + ez) / 2 + nz * reach * 0.6, y0)) continue;
+      contact.band(sx, sz, ex, ez, nx, nz, reach, y0);
+    }
+  }
 }
 
 /** 一棵棕榈树：微微弯的树干 + 一圈下垂的叶子 */
@@ -76,11 +110,13 @@ export function buildDesertDecor(scene: THREE.Scene, surfaces: Surfaces, rendere
   B.box('sandBase', v3(-H, 0, H - 0.05), v3(H, 0.34, H), false);
   B.box('sandBase', v3(-H, 0, -H), v3(-H + 0.05, 0.34, H), false);
   B.box('sandBase', v3(H - 0.05, 0, -H), v3(H, 0.34, H), false);
+  // 垛口跟着外墙的高度走
+  const wallTop = Math.max(...MAP.boxes.filter(isPerimeter).map((b) => b.max[1]));
   for (let s = -H - 1; s < H + 1; s += 2.2) {
-    B.box('sandstone', v3(s, 7, -H - 1), v3(s + 1.1, 7.75, -H));
-    B.box('sandstone', v3(s, 7, H), v3(s + 1.1, 7.75, H + 1));
-    B.box('sandstone', v3(-H - 1, 7, s), v3(-H, 7.75, s + 1.1));
-    B.box('sandstone', v3(H, 7, s), v3(H + 1, 7.75, s + 1.1));
+    B.box('sandstone', v3(s, wallTop, -H - 1), v3(s + 1.1, wallTop + 0.75, -H));
+    B.box('sandstone', v3(s, wallTop, H), v3(s + 1.1, wallTop + 0.75, H + 1));
+    B.box('sandstone', v3(-H - 1, wallTop, s), v3(-H, wallTop + 0.75, s + 1.1));
+    B.box('sandstone', v3(H, wallTop, s), v3(H + 1, wallTop + 0.75, s + 1.1));
   }
   contact.band(-H, -H, H, -H, 0, 1, 0.8);
   contact.band(-H, H, H, H, 0, -1, 0.8);
@@ -89,15 +125,19 @@ export function buildDesertDecor(scene: THREE.Scene, surfaces: Surfaces, rendere
 
   // ======================================================== 墙和房子
   for (const b of MAP.boxes) {
-    if (b.mat === 'sand' || isPerimeter(b)) continue;
+    // 斜坡下面看不见的小台阶不装饰
+    if (b.mat === 'sand' || b.hidden || isPerimeter(b)) continue;
     const [x0, y0, z0] = b.min, [x1, y1, z1] = b.max;
     const w = x1 - x0, d = z1 - z0, h = y1 - y0;
+    /** 落在地面上 */
     const grounded = y0 <= 0.01;
+    /** 落在地面或者上层的地面上（不是悬空的过梁 / 屋顶 / 桥面） */
+    const resting = grounded || isResting(b);
 
     if (isWall(b)) {
       if (y1 >= 5) B.box('sandTrim', v3(x0 - 0.07, y1, z0 - 0.07), v3(x1 + 0.07, y1 + 0.16, z1 + 0.07));
-      if (grounded && h > 2.5) B.box('sandBase', v3(x0 - 0.04, 0, z0 - 0.04), v3(x1 + 0.04, 0.34, z1 + 0.04), false);
-      if (!grounded && y0 >= 2.5) {
+      if (resting && h > 2.5) B.box('sandBase', v3(x0 - 0.04, y0, z0 - 0.04), v3(x1 + 0.04, y0 + 0.34, z1 + 0.04), false);
+      if (!resting && y0 >= 2.5) {
         if (Math.min(w, d) <= 1.5) {
           // 门洞 / 拱门的过梁：底下托一根木梁
           B.box('woodDark', v3(x0 - 0.05, y0 - 0.13, z0 - 0.05), v3(x1 + 0.05, y0, z1 + 0.05));
@@ -117,7 +157,7 @@ export function buildDesertDecor(scene: THREE.Scene, surfaces: Surfaces, rendere
         ];
         for (const [a0, a1, c, n, alongX] of faces) {
           for (let s = a0 + 2; s < a1 - 1; s += 4) {
-            const wy0 = 3.3, wy1 = 4.5, ww = 0.9;
+            const wy0 = y1 - 2.7, wy1 = y1 - 1.5, ww = 0.9;
             const p = (u: number, y: number, o: number): [number, number, number] => (alongX ? [u, y, c + n * o] : [c + n * o, y, u]);
             B.box('glass', ...aabb(...p(s - ww / 2, wy0, -0.02), ...p(s + ww / 2, wy1, 0.015)), false);
             B.box('woodDark', ...aabb(...p(s - ww / 2 - 0.08, wy0 - 0.09, -0.02), ...p(s + ww / 2 + 0.08, wy0, 0.07)), false);
@@ -137,7 +177,7 @@ export function buildDesertDecor(scene: THREE.Scene, surfaces: Surfaces, rendere
       }
     }
 
-    if (grounded) contact.around(b, b.mat.startsWith('crate') ? 0.45 : h > 2.5 ? 0.75 : 0.5);
+    if (resting) contactAround(contact, b, b.mat.startsWith('crate') ? 0.45 : h > 2.5 ? 0.75 : 0.5);
 
     // 箱子包角
     if (b.mat.startsWith('crate')) {
@@ -148,11 +188,11 @@ export function buildDesertDecor(scene: THREE.Scene, surfaces: Surfaces, rendere
       }
     }
 
-    if (b.mat === 'planks' && grounded) {
+    if (b.mat === 'planks' && resting) {
       if (h < 1) {
         // 摊位：柜台四角立柱撑起一块布棚，前后垂下一截布边，柜台上摆着货
         const cloth: MatName = (['clothRed', 'clothBlue', 'clothCream'] as const)[Math.floor(r() * 3)];
-        const top = 2.36;
+        const top = y0 + 2.36;
         for (const px of [x0 + 0.08, x1 - 0.08]) {
           for (const pz of [z0 + 0.08, z1 - 0.08]) B.box('woodDark', v3(px - 0.04, y1, pz - 0.04), v3(px + 0.04, top, pz + 0.04));
         }
@@ -183,8 +223,8 @@ export function buildDesertDecor(scene: THREE.Scene, surfaces: Surfaces, rendere
           for (const t of [0.22, 0.78]) {
             const wx = alongX ? x0 + w * t : side < 0 ? x0 - 0.035 : x1 + 0.035;
             const wz = alongX ? (side < 0 ? z0 - 0.035 : z1 + 0.035) : z0 + d * t;
-            B.add('woodDark', cyl(0.5, 0.07, alongX ? 'z' : 'x', wx, 0.5, wz, 14));
-            B.add('darkSteel', cyl(0.1, 0.09, alongX ? 'z' : 'x', wx, 0.5, wz, 8), false);
+            B.add('woodDark', cyl(0.5, 0.07, alongX ? 'z' : 'x', wx, y0 + 0.5, wz, 14));
+            B.add('darkSteel', cyl(0.1, 0.09, alongX ? 'z' : 'x', wx, y0 + 0.5, wz, 8), false);
           }
         }
         B.box('sack', v3(x0 + 0.2, y1, z0 + 0.15), v3(x1 - 0.5, y1 + 0.28, z1 - 0.15));
@@ -211,18 +251,18 @@ export function buildDesertDecor(scene: THREE.Scene, surfaces: Surfaces, rendere
 
   // ======================================================== 炸弹点大字（刷在外墙上）
   const paint = (t: string) => makeTextTexture([t], { fg: 'rgba(170,44,30,0.9)', w: 512, h: 512, worn: true });
-  const letter = (t: string, x: number, z: number, rotY: number) => {
+  const letter = (t: string, x: number, y: number, z: number, rotY: number) => {
     const m = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 2.8), new THREE.MeshStandardMaterial({
       map: paint(t), transparent: true, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
     }));
-    m.position.set(x, 3.2, z);
+    m.position.set(x, y, z);
     m.rotation.y = rotY;
     m.receiveShadow = true;
     flat.push(m);
   };
   for (const site of MAP.bombSites) {
     const north = site.mark[1] < 0;
-    letter(site.name, site.mark[0], north ? -H + 0.014 : H - 0.014, north ? 0 : Math.PI);
+    letter(site.name, site.mark[0], (site.y ?? 0) + 3.2, north ? -H + 0.014 : H - 0.014, north ? 0 : Math.PI);
   }
 
   // ======================================================== 地面：污渍、裂缝、墙脚的枯草
@@ -235,7 +275,7 @@ export function buildDesertDecor(scene: THREE.Scene, surfaces: Surfaces, rendere
   }
   const gr = rand(77);
   for (const b of MAP.boxes) {
-    if (b.min[1] > 0.01 || b.mat === 'sand' || b.max[1] - b.min[1] < 0.6) continue;
+    if (b.min[1] > 0.01 || b.hidden || b.mat === 'sand' || b.max[1] - b.min[1] < 0.6) continue;
     const per = isPerimeter(b);
     const n = Math.ceil((b.max[0] - b.min[0] + (b.max[2] - b.min[2])) / (per ? 1.4 : 2.6));
     for (let k = 0; k < n; k++) {

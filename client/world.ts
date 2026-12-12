@@ -1,10 +1,10 @@
 // 渲染器、场景、灯光、天空，以及把地图方块变成网格。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { MAP, type MatId } from '../shared/map';
+import { MAP, isResting, type MatId } from '../shared/map';
 import { buildDecor } from './decor';
 import { buildDesertDecor } from './decorDesert';
-import { Surfaces, boxGeometry } from './materials';
+import { Surfaces, boxGeometry, rampGeometry } from './materials';
 import { makeCloudTexture, makeGlowTexture, rand } from './textures';
 
 /** 太阳方向（从地面指向太阳） */
@@ -304,7 +304,7 @@ export class World {
         polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
       }));
       mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set((z.minX + z.maxX) / 2, 0.005, (z.minZ + z.maxZ) / 2);
+      mesh.position.set((z.minX + z.maxX) / 2, (site.y ?? 0) + 0.005, (z.minZ + z.maxZ) / 2);
       mesh.receiveShadow = true;
       this.siteMarks.add(mesh);
     }
@@ -318,16 +318,25 @@ export class World {
 
   private buildMap() {
     const groups = new Map<MatId, THREE.BufferGeometry[]>();
+    const add = (mat: MatId, geo: THREE.BufferGeometry) => {
+      if (!groups.has(mat)) groups.set(mat, []);
+      groups.get(mat)!.push(geo);
+    };
     MAP.boxes.forEach((b, i) => {
+      // 斜坡下面的小台阶只管碰撞，画面上由下面的斜面代替
+      if (b.hidden) return;
       const tile = this.surfaces.tile(b.mat);
       const crate = b.mat === 'crate' || b.mat === 'crateDark';
       const floor = b.mat === 'ground' || b.mat === 'sand';
-      // 过梁、屋顶（悬空的墙块）不做底部压暗；箱子深浅随机一点
-      const ao = !floor && !(b.min[1] > 0 && !crate);
+      // 过梁、屋顶、桥面（悬空的块）不做底部压暗；箱子深浅随机一点
+      const ao = !floor && (crate || isResting(b));
       const tint = crate ? 0.86 + ((i * 37) % 11) / 50 : 1;
-      if (!groups.has(b.mat)) groups.set(b.mat, []);
-      groups.get(b.mat)!.push(boxGeometry(b.min, b.max, tile, { ao, tint }));
+      add(b.mat, boxGeometry(b.min, b.max, tile, { ao, tint }));
     });
+    for (const r of MAP.ramps) {
+      add(r.mat, rampGeometry(r, this.surfaces.tile(r.mat), true));
+      add(r.side, rampGeometry(r, this.surfaces.tile(r.side), false));
+    }
     for (const [mat, geos] of groups) {
       const merged = mergeGeometries(geos, false)!;
       geos.forEach((g) => g.dispose());

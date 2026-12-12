@@ -8,7 +8,7 @@ import {
   SIDE_ATTACK, SIDE_DEFEND, SIDE_NAMES, TEAM_CSS, TEAM_NAMES, TICK_DT, TICK_MS, WARMUP_RESPAWN_TICKS,
   type GameMode, type Phase,
 } from '../shared/constants';
-import { MAP, bombSiteAt, type Vec3 } from '../shared/map';
+import { MAP, bombSiteAt, rampSurfaceY, type Vec3 } from '../shared/map';
 import { raycastPlayer, raycastWorld } from '../shared/physics';
 import {
   VIEW_RECOIL_TRACK, aimDir, canDefuseHere, computeSpread, copyPlayerState, curWeapon, eyeHeight, inBuyZone, plantBlocker,
@@ -142,6 +142,8 @@ export class Game {
   private prevPos = new THREE.Vector3();
   private corr = new THREE.Vector3();
   private smoothY = 0;
+  /** 在斜坡上时，镜头相对碰撞位置的高度修正（沿坡面平滑移动，而不是一级级上台阶） */
+  private rampOff = 0;
   private pending: InputCmd[] = [];
   private pendingBuys: number[] = [];
   private seq = 0;
@@ -749,6 +751,7 @@ export class Game {
       this.prevPos.set(me.x, me.y, me.z);
       this.corr.set(0, 0, 0);
       this.smoothY = 0;
+      this.rampOff = 0;
       this.yaw = me.yaw;
       this.pitch = 0;
       this.wsel = me.slot;
@@ -980,10 +983,13 @@ export class Game {
 
   private onLocalEvent(e: SimEvent) {
     switch (e.type) {
-      case 'shift':
-        this.smoothY -= e.dy;
+      case 'shift': {
+        // 斜坡上的小台阶不用单独做平滑：镜头本来就沿着坡面走
+        const s = this.pred;
+        if (!s || !s.onGround || rampSurfaceY(s.x, s.y, s.z) === null) this.smoothY -= e.dy;
         this.prevPos.y += e.dy;
         break;
+      }
       case 'shot':
         this.onLocalShot(e.weapon, e.o, e.d);
         break;
@@ -1234,7 +1240,9 @@ export class Game {
       r.onGround = onGround;
       r.alive = alive;
       r.init = true;
-      r.model.update(dt, { x, y, z, yaw, pitch, crouch, alive, speed: r.speed, onGround });
+      // 别人站在斜坡上：模型贴着坡面，不跟着看不见的小台阶一顿一顿地动
+      const slopeY = onGround && alive ? rampSurfaceY(x, y, z) : null;
+      r.model.update(dt, { x, y: slopeY ?? y, z, yaw, pitch, crouch, alive, speed: r.speed, onGround });
     }
 
     for (const [id, r] of this.remotes) {
@@ -1370,7 +1378,12 @@ export class Game {
       const x = this.prevPos.x + (s.x - this.prevPos.x) * alpha + this.corr.x;
       const y = this.prevPos.y + (s.y - this.prevPos.y) * alpha + this.corr.y;
       const z = this.prevPos.z + (s.z - this.prevPos.z) * alpha + this.corr.z;
-      cam.position.set(x, y + eyeHeight(s.crouch) + this.smoothY, z);
+      // 踩在斜坡上：镜头贴着坡面走。上坡 / 离开坡面（比如起跳）的一瞬间高度差交给 smoothY 慢慢消化
+      const slope = s.onGround ? rampSurfaceY(x, y, z) : null;
+      const off = slope === null ? 0 : slope - y;
+      if ((slope === null) !== (this.rampOff === 0)) this.smoothY += this.rampOff - off;
+      this.rampOff = off;
+      cam.position.set(x, y + off + eyeHeight(s.crouch) + this.smoothY, z);
       // 和 CS 一样：子弹按完整的后坐力飞，镜头只跟上去一部分，所以连射时子弹打在准星上方，要往下压
       const k = 1 - Math.exp(-dt * 25);
       this.punchP += (s.punchP * VIEW_RECOIL_TRACK - this.punchP) * k;

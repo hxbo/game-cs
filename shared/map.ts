@@ -488,18 +488,21 @@ function buildDesert(): GameMap {
           atkWatch: [[22, -18.75, 2.5], [12.25, -12, U], [3, -29.5, U]],
           smokes: [[16, U + 0.2, -23], [13.5, U + 0.2, -29.5], [18.6, U + 0.2, -18.75]],
           main: [[-13, -25, U]],
-          flank: [[10, -3]],
+          // 侧路：从集市上西平台，过桥头到东平台，从南门进点（一路都在上层）
+          flank: [[-4, -11.5, U], [11, -11.5, U]],
         },
         {
           // B：进攻方从暗道出小院，穿城墙下的两个门洞，或者从集市的北门过来；防守方从东门回防
-          defWatch: [[3.5, 17], [3, 28], [13.25, 12], [-2, 22]],
+          defWatch: [[3.5, 17], [3, 28], [13.25, 12], [-3, 22]],
           atkWatch: [[21.5, 22.25], [13.25, 12.5], [4, 17]],
           smokes: [[18.6, 0.2, 22.25], [15, 0.2, 23], [13.25, 0.2, 17]],
           main: [[-13, 23]],
-          flank: [[10, 6]],
+          // 侧路：上桥，沿城墙走道走到 B 点上方，居高临下掩护从门洞进点的队友
+          flank: [[6.5, 2, U], [6.5, 21, U]],
         },
       ],
-      mid: { center: [14, 2], radius: 6, watch: [[3, 6], [3, -4], [9.5, -4]] },
+      // 中路机动位：守东集市，也可能架在桥上（从桥上能看到西集市和进攻方进集市的口子）
+      mid: { center: [11, 2], radius: 7, watch: [[3, 6], [3, -4], [9.5, -4], [-10, 0], [-19, 0]] },
       sweep: [
         [-26, -27], [-26, 0], [-26, 28], [-8, -27, U], [0, -28, U], [-4, -18, U], [-14, 0], [-2, 0], [-1, 11],
         [-1, -11.5, U], [6.5, 0, U], [6.5, 21, U], [11, -11.5, U], [13, 0], [13, 8], [13, -23, U], [14, 23],
@@ -534,6 +537,37 @@ export let MAP: GameMap = getMap('depot');
 export function setMap(id: string): GameMap {
   MAP = getMap(id);
   return MAP;
+}
+
+/**
+ * 脚底在 (x, y, z) 的人如果正踩在某个斜坡上，返回坡面在这里的高度；不在斜坡上返回 null。
+ * 只用于显示：碰撞里人是一级级上小台阶的，镜头和人物模型要沿着坡面平滑移动。
+ */
+export function rampSurfaceY(x: number, y: number, z: number): number | null {
+  // 人的半宽：身体有一部分压在斜坡上就算踩着它
+  const m = 0.29;
+  for (const r of MAP.ramps) {
+    if (x < r.min[0] - m || x > r.max[0] + m || z < r.min[2] - m || z > r.max[2] + m) continue;
+    const alongX = r.up[0] === 'x';
+    const len = alongX ? r.max[0] - r.min[0] : r.max[2] - r.min[2];
+    const d = alongX ? x - r.min[0] : z - r.min[2];
+    const s = Math.max(0, Math.min(1, (r.up[1] === '+' ? d : len - d) / len));
+    const sy = r.min[1] + (r.max[1] - r.min[1]) * s;
+    // 脚下的台阶最多比坡面高出「半个身位的坡度 + 半级台阶」
+    if (Math.abs(y - sy) <= 0.4) return sy;
+  }
+  return null;
+}
+
+/** 方块底下有没有东西托着（落在地上，或者别的方块顶上）；悬空的过梁、屋顶、桥面返回 false */
+export function isResting(b: Box, boxes: readonly Box[] = MAP.boxes): boolean {
+  if (b.min[1] <= 0.01) return true;
+  const x = (b.min[0] + b.max[0]) / 2, z = (b.min[2] + b.max[2]) / 2;
+  for (const o of boxes) {
+    if (o === b || Math.abs(o.max[1] - b.min[1]) > 0.02) continue;
+    if (x > o.min[0] && x < o.max[0] && z > o.min[2] && z < o.max[2]) return true;
+  }
+  return false;
 }
 
 /** (x, z) 所在炸弹点的下标，不在任何炸弹点内返回 -1 */

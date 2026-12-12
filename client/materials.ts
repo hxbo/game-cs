@@ -1,6 +1,6 @@
 // 场景表面材质（PBR + 法线贴图）和方块几何体（按世界坐标贴图 + 顶点色模拟环境光遮蔽）。
 import * as THREE from 'three';
-import type { Vec3 } from '../shared/map';
+import type { Ramp, Vec3 } from '../shared/map';
 import { makeSurface, type SurfaceKind } from './textures';
 
 export interface SurfaceSpec {
@@ -123,6 +123,67 @@ export function boxGeometry(min: Vec3, max: Vec3, tile: number, opts: BoxOpts = 
     col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = a * tint;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return geo;
+}
+
+/**
+ * 斜坡的几何体（世界坐标）：top = true 是坡面，否则是两侧的三角形和高的一头的背面。
+ * 和 boxGeometry 一样带 uv、顶点色和索引，可以和方块合并成一个网格。
+ */
+export function rampGeometry(r: Ramp, tile: number, top: boolean): THREE.BufferGeometry {
+  const alongX = r.up[0] === 'x';
+  const fwd = r.up[1] === '+';
+  const [y0, y1] = [r.min[1], r.max[1]];
+  /** s：沿上坡方向 0（低）→ 1（高）；t：横向 0 → 1 */
+  const P = (s: number, t: number, y: number): Vec3 => {
+    const a = fwd ? s : 1 - s;
+    return alongX
+      ? [r.min[0] + a * (r.max[0] - r.min[0]), y, r.min[2] + t * (r.max[2] - r.min[2])]
+      : [r.min[0] + t * (r.max[0] - r.min[0]), y, r.min[2] + a * (r.max[2] - r.min[2])];
+  };
+  const mid = P(0.5, 0.5, (y0 + y1) / 2);
+  const pos: number[] = [], nrm: number[] = [], uv: number[] = [], col: number[] = [];
+  const idx: number[] = [];
+  const tri = (a: Vec3, b: Vec3, c: Vec3, shade = 1) => {
+    // 法线朝外（背离斜坡中心）；绕序不对就换过来
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    // 坡面本身经过中心点，直接看法线是不是朝上
+    const out = top ? ny : nx * (a[0] - mid[0]) + ny * (a[1] - mid[1]) + nz * (a[2] - mid[2]);
+    const order = out >= 0 ? [a, b, c] : [a, c, b];
+    if (out < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    for (const p of order) {
+      idx.push(pos.length / 3);
+      pos.push(p[0], p[1], p[2]);
+      nrm.push(nx, ny, nz);
+      if (tile <= 0) uv.push(0, 0);
+      else if (Math.abs(nx) > 0.7) uv.push(p[2] / tile, p[1] / tile);
+      else if (Math.abs(ny) > 0.5) uv.push(p[0] / tile, p[2] / tile);
+      else uv.push(p[0] / tile, p[1] / tile);
+      // 贴地的地方压暗一点，和方块的环境光遮蔽一致
+      const a0 = shade * (1 - 0.3 * Math.exp(-(p[1] - y0) / 0.5) * (top ? 0 : 1));
+      col.push(a0, a0, a0);
+    }
+  };
+  const A = P(0, 0, y0), B = P(0, 1, y0), C = P(1, 0, y1), D = P(1, 1, y1), E = P(1, 0, y0), F = P(1, 1, y0);
+  if (top) {
+    tri(A, B, D);
+    tri(A, D, C);
+  } else {
+    tri(A, E, C);
+    tri(B, F, D);
+    tri(E, F, D);
+    tri(E, D, C);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
   return geo;
 }
 
