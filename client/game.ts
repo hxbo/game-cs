@@ -45,6 +45,8 @@ interface Snap {
 }
 
 const F_ALIVE = 1, F_CROUCH = 2, F_GROUND = 4, F_HIDDEN = 32, F_BOMB = 64, F_DEFUSE = 128, F_PLANT = 256;
+/** 身上有防弹衣 / 头盔：人物模型跟着换装 */
+const F_ARMOR = 512, F_HELMET = 1024;
 
 class Remote {
   readonly model = new PlayerModel();
@@ -1338,6 +1340,7 @@ export class Game {
         if (fl & F_DEFUSE && !(r.flags & F_DEFUSE)) this.sound.defuseStart([x, y + 0.5, z]);
       }
       r.model.setBomb((fl & F_BOMB) !== 0);
+      r.model.setGear((fl & F_ARMOR) !== 0, (fl & F_HELMET) !== 0);
       r.flags = fl;
       r.x = x; r.y = y; r.z = z;
       r.yaw = yaw; r.pitch = pitch;

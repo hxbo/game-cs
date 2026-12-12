@@ -1552,11 +1552,12 @@ export class Game {
     for (const c of this.clients.values()) {
       if (!c.joined || !c.state) continue;
       const s = c.state;
-      // 1 存活 2 蹲 4 着地 8 换弹 16 无敌 32 未参战 64 带着炸弹 128 拆弹中 256 安放中
+      // 1 存活 2 蹲 4 着地 8 换弹 16 无敌 32 未参战 64 带着炸弹 128 拆弹中 256 安放中 512 穿着防弹衣 1024 戴着头盔
       const flags =
         (c.alive ? 1 : 0) | (s.crouch ? 2 : 0) | (s.onGround ? 4 : 0) |
         (s.reload > 0 ? 8 : 0) | (c.protectUntil > this.tick ? 16 : 0) | (c.inRound ? 0 : 32) |
-        (s.inv[SLOT_BOMB] === BOMB ? 64 : 0) | (s.defuse > 0 ? 128 : 0) | (s.plant > 0 ? 256 : 0);
+        (s.inv[SLOT_BOMB] === BOMB ? 64 : 0) | (s.defuse > 0 ? 128 : 0) | (s.plant > 0 ? 256 : 0) |
+        (s.armor > 0 ? 512 : 0) | (s.armor > 0 && s.helmet ? 1024 : 0);
       list.push([c.id, r3(s.x), r3(s.y), r3(s.z), r3(s.yaw), r3(s.pitch), flags, s.inv[s.slot], c.team]);
     }
     const drops = this.drops.map((d) => [d.id, d.weapon, r3(d.x), r3(d.y), r3(d.z), r3(d.yaw)]);

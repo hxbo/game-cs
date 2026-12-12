@@ -887,6 +887,37 @@ function fireTests() {
   g.step();
 }
 
+// ------------------------------------------------------------ 防弹衣、头盔穿在身上（别人看得到）
+function gearTests() {
+  console.log('人物造型：防弹衣和头盔');
+  setMap('depot');
+  const g = new Game('elim') as any;
+  const wa = new FakeWs(), wb = new FakeWs();
+  g.addConnection(wa);
+  g.addConnection(wb);
+  wa.msg({ t: 'join', name: 'A' });
+  wb.msg({ t: 'join', name: 'B' });
+  const A = g.clients.get(1);
+  const inA = driver(g, wa, 1);
+  /** B 收到的最新快照里，A 的状态位 */
+  const seen = () => {
+    steps(g, 2);
+    return wb.of('s').pop().p.find((p: number[]) => p[0] === A.id)[6] as number;
+  };
+  const ARMOR = 512, HELMET = 1024;
+  check('刚出生没有装备：别人看到的是只穿队服', (seen() & (ARMOR | HELMET)) === 0 && A.state.armor === 0);
+  inA(0, { buy: BUY_KEVLAR });
+  check('买了防弹衣：别人看到他穿着防弹衣，没有头盔', A.state.armor === 100 && (seen() & ARMOR) !== 0 && (seen() & HELMET) === 0);
+  inA(0, { buy: shopIdx((it) => it.kind === 'helmet') });
+  check('再买头盔：别人看到防弹衣和头盔都有', A.state.helmet && (seen() & ARMOR) !== 0 && (seen() & HELMET) !== 0);
+  g.absorb(A.state, 400, ZONE_BODY, 0.5);
+  check('护甲被打光：防弹衣和头盔都没了', A.state.armor === 0 && (seen() & (ARMOR | HELMET)) === 0);
+  check('原来的状态位没有被挤掉（存活、着地）', (seen() & 1) === 1 && (seen() & 4) === 4);
+  wa.close();
+  wb.close();
+  g.step();
+}
+
 // ------------------------------------------------------------ 伤害报告、助攻、MVP、总积分
 function statsTests() {
   console.log('伤害报告、MVP 和总积分');
@@ -1600,6 +1631,7 @@ bombTests();
 grenadeTests();
 fireTests();
 statsTests();
+gearTests();
 botTests();
 difficultyTests();
 desertTests();

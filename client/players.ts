@@ -1,5 +1,6 @@
-// 其他玩家的角色模型和动画：圆头戴盔的士兵，四肢分大小臂 / 大小腿，会迈步、下蹲、举枪、倒地。
-// 零件用胶囊体、球和圆柱拼出来，再按「关节 + 材质」合并，一名角色只有二十来个绘制调用。
+// 其他玩家的角色模型和动画：四肢分大小臂 / 大小腿的士兵，会迈步、下蹲、举枪、倒地。
+// 穿着跟着装备走：平时只穿队服、戴本队的软帽（蓝队作训帽，橙队头巾）；买了防弹衣身上多一件插板背心，
+// 买了头盔换成头盔、风镜和耳机。零件用胶囊体、球和圆柱拼出来，再按「关节 + 材质」合并，一名角色只有三十来个绘制调用。
 import * as THREE from 'three';
 import { TEAM_COLORS, TEAM_CSS } from '../shared/constants';
 import { BOMB, WEAPONS } from '../shared/weapons';
@@ -8,15 +9,19 @@ import { makeFlashTexture } from './textures';
 
 const std = (color: number, roughness: number, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
 const skinMat = std(0xd2a07a, 0.72);
+const hairMat = std(0x2a2019, 0.92);
+const eyeMat = std(0x14110e, 0.5);
+const buckleMat = std(0x8d9093, 0.4, 0.8);
 const gearMat = std(0x30332e, 0.82);
 const bootMat = std(0x26221d, 0.85);
 const gloveMat = std(0x23211e, 0.78);
 const visorMat = std(0x101418, 0.25, 0.6);
 let flashTex: THREE.Texture | null = null;
 
-type Kind = 'shirt' | 'pants' | 'helmet' | 'vest';
+/** 跟着队伍换颜色的部位：衬衣、裤子、头盔、防弹衣、软帽 / 头巾、队伍标识（臂章、胸标） */
+type Kind = 'shirt' | 'pants' | 'helmet' | 'vest' | 'cap' | 'accent';
 type TeamMats = Record<Kind, THREE.MeshStandardMaterial>;
-const KINDS: Kind[] = ['shirt', 'pants', 'helmet', 'vest'];
+const KINDS: Kind[] = ['shirt', 'pants', 'helmet', 'vest', 'cap', 'accent'];
 const teamMats = new Map<number, TeamMats>();
 function matsFor(team: number): TeamMats {
   let m = teamMats.get(team);
@@ -24,10 +29,13 @@ function matsFor(team: number): TeamMats {
     const base = new THREE.Color(TEAM_COLORS[team] ?? 0x888888);
     const grey = new THREE.Color(0x45474a);
     m = {
-      shirt: std(base.clone().lerp(grey, 0.15).getHex(), 0.85),
-      pants: std(base.clone().multiplyScalar(0.42).getHex(), 0.9),
-      helmet: std(base.clone().multiplyScalar(0.62).getHex(), 0.55, 0.15),
-      vest: std(base.clone().lerp(grey, 0.55).multiplyScalar(0.7).getHex(), 0.8),
+      // 上身是队伍的颜色，裤子是偏本队色调的深色，防弹衣和头盔比衬衣暗一档；臂章和队标是很浅的本队颜色
+      shirt: std(base.clone().lerp(grey, 0.2).getHex(), 0.85),
+      pants: std(base.clone().multiplyScalar(0.2).lerp(new THREE.Color(0x24262a), 0.5).getHex(), 0.9),
+      helmet: std(base.clone().multiplyScalar(0.5).lerp(grey, 0.2).getHex(), 0.55, 0.15),
+      vest: std(base.clone().lerp(grey, 0.6).multiplyScalar(0.55).getHex(), 0.8),
+      cap: std(base.clone().multiplyScalar(0.62).getHex(), 0.92),
+      accent: std(base.clone().lerp(new THREE.Color(0xffffff), 0.72).getHex(), 0.7),
     };
     teamMats.set(team, m);
   }
@@ -99,6 +107,13 @@ export class PlayerModel {
   private legs: Leg[] = [];
   private upper = new THREE.Group();
   private head = new THREE.Group();
+  /** 防弹衣（买了才显示） */
+  private vest = new THREE.Group();
+  /** 头盔一套（买了才显示）；没头盔时显示头发和本队的帽子 */
+  private helmet = new THREE.Group();
+  private bare = new THREE.Group();
+  /** 两队各自的帽子：[蓝队的作训帽, 橙队的头巾] */
+  private headwear: THREE.Group[] = [];
   private arms = new THREE.Group();
   /** 双手持长枪的手臂 / 持手枪、刀、投掷物的手臂 */
   private armsLong = new THREE.Group();
@@ -140,30 +155,78 @@ export class PlayerModel {
       this.legs.push({ hip, knee });
     }
 
-    // ---- 躯干：腰带、上身、战术背心、弹匣包、背包 ----
+    // ---- 躯干（队服）：腰带和腰包、衬衣、领口、胸前的口袋、背后的队标 ----
     this.body.add(this.upper);
     this.upper.position.y = HIP;
     blob(this.upper, m.pants, [0, 0.0, 0], [0.215, 0.13, 0.145]);
     add(this.upper, new THREE.CylinderGeometry(0.212, 0.2, 0.09, 14), gearMat, [0, 0.085, 0], [1, 1, 0.7]);
+    block(this.upper, buckleMat, [0.055, 0.045, 0.014], [0, 0.085, -0.147]);
+    for (const x of [-0.165, 0.165]) block(this.upper, gearMat, [0.075, 0.09, 0.05], [x, 0.065, -0.085], [0, x > 0 ? -0.55 : 0.55, 0]);
     add(this.upper, new THREE.CylinderGeometry(0.25, 0.2, 0.4, 14), m.shirt, [0, 0.31, 0], [1, 1, 0.64]);
     blob(this.upper, m.shirt, [0, 0.51, 0], [0.25, 0.085, 0.16]);
-    add(this.upper, new THREE.CylinderGeometry(0.262, 0.228, 0.31, 14), m.vest, [0, 0.33, 0], [1, 1, 0.72]);
-    for (const x of [-0.12, 0, 0.12]) add(this.upper, BOX, gearMat, [x, 0.22, -0.185], [0.09, 0.13, 0.05]);
-    block(this.upper, gearMat, [0.28, 0.3, 0.11], [0, 0.34, 0.21]);
-    blob(this.upper, gearMat, [0, 0.48, 0.21], [0.14, 0.06, 0.055]);
     for (const x of [-0.25, 0.25]) blob(this.upper, m.shirt, [x, 0.49, 0], [0.1, 0.1, 0.105]);
+    add(this.upper, new THREE.TorusGeometry(0.066, 0.02, 6, 14), m.pants, [0, 0.565, 0], undefined, [Math.PI / 2, 0, 0]);
+    for (const x of [-0.1, 0.1]) {
+      block(this.upper, m.pants, [0.085, 0.07, 0.014], [x, 0.4, -0.15]);
+      block(this.upper, m.pants, [0.09, 0.02, 0.018], [x, 0.44, -0.152]);
+    }
+    block(this.upper, m.accent, [0.13, 0.05, 0.014], [0, 0.43, 0.153]);
     limb(this.upper, skinMat, [0, 0.54, 0], [0, 0.62, 0], 0.058);
 
-    // ---- 头：圆头、头盔、护目镜、耳机 ----
+    // ---- 防弹衣（买了才穿）：插板背心、肩带、弹匣包、侧包、电台、背上的水袋包、胸前的队标 ----
+    this.upper.add(this.vest);
+    add(this.vest, new THREE.CylinderGeometry(0.266, 0.232, 0.33, 14), m.vest, [0, 0.33, 0], [1, 1, 0.74]);
+    block(this.vest, m.vest, [0.3, 0.27, 0.05], [0, 0.36, -0.178]);
+    block(this.vest, m.vest, [0.3, 0.29, 0.05], [0, 0.35, 0.178]);
+    for (const x of [-0.125, 0.125]) {
+      block(this.vest, m.vest, [0.075, 0.03, 0.27], [x, 0.592, 0]);
+      block(this.vest, m.vest, [0.075, 0.13, 0.03], [x, 0.54, -0.15], [-0.35, 0, 0]);
+      block(this.vest, m.vest, [0.075, 0.13, 0.03], [x, 0.54, 0.15], [0.35, 0, 0]);
+    }
+    for (const x of [-0.1, 0, 0.1]) block(this.vest, gearMat, [0.085, 0.13, 0.05], [x, 0.25, -0.22]);
+    for (const x of [-0.262, 0.262]) blob(this.vest, gearMat, [x, 0.27, 0], [0.045, 0.085, 0.1]);
+    block(this.vest, gearMat, [0.045, 0.095, 0.04], [-0.125, 0.47, -0.2]);
+    block(this.vest, gearMat, [0.24, 0.26, 0.09], [0, 0.34, 0.245]);
+    blob(this.vest, gearMat, [0, 0.47, 0.245], [0.12, 0.05, 0.05]);
+    block(this.vest, m.accent, [0.09, 0.05, 0.012], [0.08, 0.455, -0.206]);
+
+    // ---- 头：脸（眼睛、鼻子、耳朵） ----
     this.upper.add(this.head);
     this.head.position.y = 0.6;
     blob(this.head, skinMat, [0, 0.12, 0], [0.104, 0.122, 0.11]);
+    for (const x of [-0.105, 0.105]) blob(this.head, skinMat, [x, 0.112, 0.012], [0.018, 0.03, 0.022]);
+    for (const x of [-0.041, 0.041]) blob(this.head, eyeMat, [x, 0.136, -0.099], [0.017, 0.011, 0.012]);
+    blob(this.head, skinMat, [0, 0.106, -0.108], [0.017, 0.026, 0.021]);
     const dome = new THREE.SphereGeometry(1, 16, 9, 0, Math.PI * 2, 0, Math.PI * 0.55);
-    add(this.head, dome, m.helmet, [0, 0.146, 0.008], [0.128, 0.13, 0.138]);
-    add(this.head, new THREE.TorusGeometry(1, 0.07, 6, 18), m.helmet, [0, 0.131, 0.008], [0.123, 0.133, 0.1], [Math.PI / 2, 0, 0]);
-    add(this.head, new THREE.CylinderGeometry(0.109, 0.109, 0.045, 14, 1, true, Math.PI * 0.62, Math.PI * 0.76), visorMat, [0, 0.136, 0], [1, 1, 1.06]);
-    for (const x of [-0.114, 0.114]) blob(this.head, gearMat, [x, 0.116, 0.012], [0.028, 0.05, 0.045]);
-    block(this.head, gearMat, [0.012, 0.012, 0.07], [0.105, 0.08, -0.05], [0.4, 0, 0]);
+
+    // ---- 没买头盔：头发，加上本队的软帽。半球往后仰一点，露出额头和脸 ----
+    this.head.add(this.bare);
+    add(this.bare, dome, hairMat, [0, 0.128, 0.012], [0.109, 0.119, 0.117], [0.52, 0, 0]);
+    // 蓝队：带帽檐的作训帽
+    const cap = new THREE.Group();
+    add(cap, new THREE.CylinderGeometry(0.109, 0.115, 0.07, 16), m.cap, [0, 0.213, 0.006]);
+    blob(cap, m.cap, [0, 0.247, 0.006], [0.109, 0.022, 0.109]);
+    blob(cap, m.cap, [0, 0.184, -0.128], [0.088, 0.012, 0.078]);
+    block(cap, m.accent, [0.05, 0.03, 0.01], [0, 0.215, -0.111]);
+    // 橙队：头巾，脑后打结垂下两条
+    const wrap = new THREE.Group();
+    add(wrap, dome, m.cap, [0, 0.136, 0.012], [0.115, 0.122, 0.123], [0.5, 0, 0]);
+    blob(wrap, m.cap, [0.012, 0.128, 0.128], [0.03, 0.028, 0.026]);
+    block(wrap, m.cap, [0.03, 0.1, 0.012], [0.04, 0.07, 0.15], [0.4, 0, 0.28]);
+    block(wrap, m.cap, [0.028, 0.085, 0.012], [-0.005, 0.078, 0.152], [0.34, 0, -0.16]);
+    this.bare.add(cap, wrap);
+    this.headwear = [cap, wrap];
+
+    // ---- 头盔（买了才戴）：盔体、盔沿、风镜、耳机和麦克风、两侧导轨、夜视仪座、脑后的队标 ----
+    this.head.add(this.helmet);
+    add(this.helmet, dome, m.helmet, [0, 0.146, 0.008], [0.128, 0.13, 0.138]);
+    add(this.helmet, new THREE.TorusGeometry(1, 0.07, 6, 18), m.helmet, [0, 0.131, 0.008], [0.123, 0.133, 0.1], [Math.PI / 2, 0, 0]);
+    add(this.helmet, new THREE.CylinderGeometry(0.109, 0.109, 0.045, 14, 1, true, Math.PI * 0.62, Math.PI * 0.76), visorMat, [0, 0.136, 0], [1, 1, 1.06]);
+    for (const x of [-0.114, 0.114]) blob(this.helmet, gearMat, [x, 0.116, 0.012], [0.028, 0.05, 0.045]);
+    block(this.helmet, gearMat, [0.012, 0.012, 0.07], [0.105, 0.08, -0.05], [0.4, 0, 0]);
+    for (const x of [-0.13, 0.13]) block(this.helmet, gearMat, [0.012, 0.022, 0.1], [x, 0.19, 0.005]);
+    block(this.helmet, gearMat, [0.05, 0.04, 0.022], [0, 0.222, -0.128], [-0.45, 0, 0]);
+    block(this.helmet, m.accent, [0.065, 0.035, 0.008], [0, 0.2, 0.142], [-0.3, 0, 0]);
 
     // ---- 手臂：两套姿势，随武器切换 ----
     this.upper.add(this.arms);
@@ -171,8 +234,16 @@ export class PlayerModel {
     this.arms.add(this.armsLong, this.armsShort);
     const arm = (g: THREE.Group, shoulder: V3, elbow: V3, hand: V3) => {
       limb(g, matsFor(0).shirt, shoulder, elbow, 0.074, 0.062);
-      limb(g, matsFor(0).shirt, elbow, hand, 0.062, 0.05);
+      // 袖子卷到手肘：小臂露在外面
+      limb(g, skinMat, elbow, hand, 0.058, 0.048);
+      blob(g, matsFor(0).shirt, elbow, [0.066, 0.066, 0.066]);
       blob(g, gloveMat, hand, [0.054, 0.054, 0.06]);
+      // 上臂一圈队伍颜色的臂章：穿了防弹衣、戴了头盔也认得出是哪一队
+      const a = new THREE.Vector3(...shoulder), b = new THREE.Vector3(...elbow);
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.0745, 0.078, 0.055, 10), matsFor(0).accent);
+      band.position.copy(a).lerp(b, 0.34);
+      band.quaternion.setFromUnitVectors(UP, b.sub(a).normalize());
+      g.add(band);
     };
     arm(this.armsLong, [0.25, -0.02, 0], [0.3, -0.23, -0.08], [0.115, -0.15, -0.25]);
     arm(this.armsLong, [-0.25, -0.02, 0], [-0.21, -0.25, -0.26], [0.09, -0.115, -0.56]);
@@ -196,6 +267,18 @@ export class PlayerModel {
     this.flash.visible = false;
     this.arms.add(this.flash);
     this.setWeapon(1);
+    this.setGear(false, false);
+    this.headwear[1].visible = false;
+  }
+
+  /**
+   * 身上的装备：防弹衣、头盔买了才穿戴在身上（护甲被打光，背心和头盔也就没了）；
+   * 没有头盔时露出头发，戴本队的软帽。
+   */
+  setGear(armor: boolean, helmet: boolean) {
+    this.vest.visible = armor;
+    this.helmet.visible = helmet;
+    this.bare.visible = !helmet;
   }
 
   setTeam(team: number) {
@@ -206,6 +289,8 @@ export class PlayerModel {
       const kind = o.userData.kind as Kind | undefined;
       if (kind) (o as THREE.Mesh).material = m[kind];
     });
+    // 蓝队戴作训帽，橙队扎头巾
+    this.headwear.forEach((g, i) => (g.visible = i === (team === 1 ? 1 : 0)));
     this.labelKey = '';
   }
 
